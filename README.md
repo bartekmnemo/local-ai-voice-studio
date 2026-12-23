@@ -1,0 +1,86 @@
+# Local AI Voice Studio
+
+A Windows desktop app that designs, clones and performs voices on your own computer. It works offline once a speech engine and at least one model are installed.
+
+## Install
+
+1. Download `Local-AI-Voice-Studio-Setup-<version>.exe` from the Releases page, run it and choose a folder. No administrator rights are needed.
+2. The installer is not code-signed, so Windows SmartScreen may show a warning. Choose **More info**, then **Run anyway**, if you trust its source.
+3. Start the app and choose a data folder. Voices, recordings, models and settings are kept there.
+4. Choose **Look for installed models**, or **Search a folder** if they are somewhere else. Add only what is missing. Each download shows its source, size, licence and folder, and starts only after you click.
+
+You need Windows 10 or 11, 64-bit. An NVIDIA GPU is strongly recommended.
+
+| Component | Size | Needed for | GPU memory |
+|---|---|---|---|
+| audio.cpp engine (CUDA) | 0.9 GB | Everything | |
+| FFmpeg | 0.1 GB | Importing, editing and exporting | |
+| Qwen3-TTS VoiceDesign, 8-bit | 2.8 GB | Creating voices from a description | about 3 GB |
+| Qwen3-TTS Base, 8-bit | 2.7 GB | Fast cloning, 10 languages | about 3 GB |
+| Fish Audio Drama 3, Q4 | 24.6 GB | Expressive speech, many languages, scenes | about 13.4 GB, plus about 24 GB of RAM |
+| Qwen3-TTS CustomVoice, 8-bit | 2.8 GB | Nine preset speakers (optional) | about 3 GB |
+| Whisper and faster-whisper | from 0.7 GB | Draft transcripts (optional) | runs on the CPU |
+
+## What each model can do
+
+- **VoiceDesign** makes a new voice from text. The same description can give a different speaker with each seed. Save a take, then clone from it to keep that speaker.
+- **Base** clones a voice. It accepts no emotion input, so the app says so and does not pretend otherwise.
+- **Drama 3** follows free-form directions such as `[whispering]` and needs an exact transcript of the reference. It performs native multi-speaker scenes.
+- **CustomVoice** uses official preset speakers with style instructions.
+
+Every tag in the Emotion Studio is marked as an official native tag, an official instruction, processing done by this app, experimental, or unsupported.
+
+## Design decisions
+
+- **One native engine instead of PyTorch.** The official Drama 3 code needs 48 GB of VRAM on Linux or WSL. [audio.cpp](https://github.com/0xShug0/audio.cpp) runs both model families natively on Windows from GGUF files, and Drama 3 fits a 16 GB card by keeping part of the model in RAM. This port is not made by Qwen or Fish Audio, and its Drama 3 support is experimental.
+- **Isolation.** The window (Electron), the backend (its own bundled Python) and the engine are separate processes. The backend listens only on 127.0.0.1, on a random port, with a new random token each time. If a process fails, the others recover.
+- **No hidden traffic.** The app goes online only when you open a download dialog that needs a file list, start a download, or check for engine updates. The only automatic request asks GitHub twice a day whether a new version of the app exists. It carries no personal data, and you can turn it off during setup or in **Settings**. The window itself is blocked from every address except the local backend.
+
+## Known limits
+
+- The engine cannot pause inside one generation. The queue pauses between jobs.
+- No speaker-similarity score is shown, because no local verification model is included.
+- Qwen3-TTS does not support Polish. Use Drama 3 for it.
+- Seeds repeat exactly only with the same model file and the same performance settings.
+
+## Updates
+
+When a new version is published, **Update available** appears in the status bar. Nothing is downloaded or installed until you click. The file is checked against its published SHA-512 checksum, your library is backed up, and the app restarts by itself. Your data folder is not touched. Version 1.0.0 has no updater, so install the first newer version over it by hand.
+
+## Data and removal
+
+`%APPDATA%\Local AI Voice Studio` holds only the location of your data folder and window settings. Everything else is in the data folder you chose. Single folders can be moved to other drives in **Model Manager > Storage**. Uninstalling the app leaves all of this in place.
+
+## Command-line options
+
+- `--data-root=D:\Folder` uses another data folder for this run.
+- `--safe-mode` starts with the queue paused and without GPU drawing in the window.
+
+## Development
+
+```powershell
+cd frontend; npm install; cd ..\electron; npm install; cd ..
+uv venv backend\.venv --python 3.12
+uv pip install --python backend\.venv\Scripts\python.exe -r backend\requirements.txt pytest httpx
+cd backend; .venv\Scripts\python -m pytest; cd ..
+backend\.venv\Scripts\python scripts\dev.py      # backend and interface in a browser
+backend\.venv\Scripts\python scripts\build.py --version 1.2.0    # installer in dist\
+```
+
+To start the desktop window without building it, first run `node node_modules\electron\install.js` once in `electron/`, then `npm start`.
+
+### Publishing a version
+
+1. Describe the changes in `CHANGELOG.md`.
+2. Run `scripts\build.py --version X.Y.Z`. The first time, add `--repo OWNER/NAME`, so that the app knows where to look for updates.
+3. Create a GitHub release with the tag `vX.Y.Z` and upload all three files: the installer, its `.blockmap` and `latest.yml`. Do not rename them. The repository must be public, and the release must not be a draft or a pre-release.
+
+The release description is shown in the app under **What's new**.
+
+### Source layout
+
+- `backend/lavs`: FastAPI backend, job queue, SQLite library, engine control, audio processing
+- `frontend/src`: React interface
+- `electron`: desktop window
+
+Licences are listed in [THIRD_PARTY.md](THIRD_PARTY.md).

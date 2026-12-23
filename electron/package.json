@@ -1,0 +1,80 @@
+{
+  "name": "local-ai-voice-studio",
+  "productName": "Local AI Voice Studio",
+  "version": "1.1.0",
+  "description": "Local AI voice production studio",
+  "author": "Local AI Voice Studio",
+  "main": "main.js",
+  "private": true,
+  "devDependencies": {
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "local.ai.voice.studio",
+    "productName": "Local AI Voice Studio",
+    "directories": {
+      "output": "../dist"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "updater.js",
+      "splash.html",
+      "icon.ico"
+    ],
+    "extraResources": [
+      {
+        "from": "../build/python",
+        "to": "python"
+      },
+      {
+        "from": "../frontend/dist",
+        "to": "frontend"
+      },
+      {
+        "from": "../README.md",
+        "to": "README.md"
+      },
+      {
+        "from": "../THIRD_PARTY.md",
+        "to": "THIRD_PARTY.md"
+      }
+    ],
+    "electronLanguages": [
+      "en-US"
+    ],
+    "compression": "normal",
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "icon.ico",
+      "artifactName": "Local-AI-Voice-Studio-Setup-${version}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "deleteAppDataOnUninstall": false,
+      "shortcutName": "Local AI Voice Studio"
+    }
+  },
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win --publish never"
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.11"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/bartekmnemo/local-ai-voice-studio.git"
+  }
+}
