@@ -117,7 +117,7 @@ def open_studio() -> None:
             try:
                 S.studio = Studio(S.cfg)
             except sqlite3.DatabaseError as e:
-                S.problem = f"The library database is damaged ({e}). Rename {S.cfg.root / 'studio.db'}, start again, and restore a backup in Diagnostics."
+                S.problem = f"The library database is damaged ({e}). Rename {S.cfg.root / 'studio.db'}, start again, and restore a backup in Troubleshooting."
             except (OSError, RuntimeError) as e:
                 S.problem = str(e)
 
@@ -1081,8 +1081,8 @@ def create(token: str, frontend: Path | None) -> FastAPI:
             live = system.inspect_engine(Path(eng["path"]))
             check("Speech engine", live["status"] == "ready", live["detail"]["message"])
         else:
-            check("Speech engine", False, "Not installed. Open the Model Manager.")
-        check("FFmpeg", bool(fm), system.inspect_ffmpeg(Path(fm["path"]))["detail"]["message"] if fm else "Not installed. Open the Model Manager.")
+            check("Speech engine", False, "Not installed. Open Models.")
+        check("FFmpeg", bool(fm), system.inspect_ffmpeg(Path(fm["path"]))["detail"]["message"] if fm else "Not installed. Open Models.")
         for k, info in catalog.KINDS.items():
             m = s.active(k)
             check(info["label"], bool(m and m["status"] == "ready"), m["detail"]["message"] if m else "Not installed", "warning")

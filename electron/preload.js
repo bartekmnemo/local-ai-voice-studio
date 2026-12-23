@@ -1,6 +1,8 @@
 "use strict";
 const { contextBridge, ipcRenderer } = require("electron");
 contextBridge.exposeInMainWorld("studio", {
+  language: (process.argv.find(a => a.startsWith("--system-language=")) ?? "").split("=")[1] || "en",
+  setLanguage: l => ipcRenderer.invoke("language", l),
   pickFolder: (title, start) => ipcRenderer.invoke("pickFolder", title, start),
   pickFile: (title, ext) => ipcRenderer.invoke("pickFile", title, ext),
   reveal: path => ipcRenderer.invoke("reveal", path),

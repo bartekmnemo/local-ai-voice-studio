@@ -205,8 +205,10 @@ class Studio:
         """References for cloning. All of them belong to this one voice; other speakers are never mixed in."""
         v = self.voice(voice_id)
         refs = [r for r in v["refs"] if r["id"] == ref_id] if ref_id else [r for r in v["refs"] if r["kind"] == "clean"]
+        if ref_id and not refs:
+            raise EngineError(f"The chosen clip is no longer part of “{v['name']}”. Choose another mood.", "input")
         if not refs:
-            raise EngineError(f"“{v['name']}” has no clean reference recording yet. Add one in the Voice Library.", "input")
+            raise EngineError(f"“{v['name']}” has no main recording yet. Add one in My voices.", "input")
         if not use_all:
             refs = [next((r for r in refs if r["is_master"]), refs[0])]
         return [{"path": str(self.ref_path(r)), "transcript": r["transcript"], "id": r["id"]} for r in refs]
@@ -315,9 +317,9 @@ class Studio:
             model = next((m for m in self.installs(kind) if m["id"] == p["model_install"] and m["status"] in USABLE), None)
         model = model or self.active(kind)
         if not exe:
-            raise EngineError("The speech engine is not installed yet. Open the Model Manager to select or install it.", "setup")
+            raise EngineError("The speech engine is not installed yet. Open Models to select or install it.", "setup")
         if not model:
-            raise EngineError(f"{catalog.KINDS[kind]['label']} is not installed yet. Open the Model Manager to select or install it.", "setup")
+            raise EngineError(f"{catalog.KINDS[kind]['label']} is not installed yet. Open Models to select or install it.", "setup")
         eng = catalog.KINDS[kind]["engine"]
         self.set_job(job, status="loading", stage=f"Loading {catalog.KINDS[kind]['label']}")
         self.engine.load(exe, model, {**(self.setting(f"session.{eng}") or {}), **(p.get("session") or {})}, reduced=bool(p.get("reduced")), force=bool(p.get("force")))
@@ -374,7 +376,7 @@ class Studio:
         n, ids, group = max(1, min(12, int(p.get("candidates") or 1))), [], new_id()
         for i in range(n):
             seed = self._seed(p, i)
-            self.set_job(job, status="generating", stage=f"Candidate {i + 1} of {n}", progress=i / n)
+            self.set_job(job, status="generating", stage=f"Version {i + 1} of {n}", progress=i / n)
             t = time.monotonic()
             wav, meta = self.engine.synthesize(self._request("qwen_design", spoken, {**p, "instruct": instruct}, seed, None))
             f, dur, sr = self._take(self.out_dir(p.get("project_id")), f"design-{group}-{i + 1}.wav", wav)
@@ -419,7 +421,7 @@ class Studio:
                 row = {"text": s["text"], "pause_after": s["pause_after"], "seed": seed, "file": None, "takes": []}
                 if s["text"]:
                     self.set_job(job, status="generating", progress=(c * voiced + done) / (n * voiced),
-                                 stage=(f"Candidate {c + 1} of {n}, " if n > 1 else "") + f"part {done + 1} of {voiced}")
+                                 stage=(f"Version {c + 1} of {n}, " if n > 1 else "") + f"part {done + 1} of {voiced}")
                     wav, meta = self.engine.synthesize(self._request(kind, s["text"], p, seed, refs, [prev] if prev and p.get("continuity") else None))
                     f, dur, sr = self._take(folder / "parts", f"{gid}-{i:03d}-0.wav", wav)
                     row |= {"file": str(f), "duration": dur, "sample_rate": sr, "reached_limit": meta["reached_limit"],
@@ -511,7 +513,7 @@ class Studio:
                  "limit": 1200 if kind == "drama3" else 4000}
             try:
                 plan = self.tts_plan(q)
-                refs = None if kind == "qwen_custom" else self.conditioning(x["voice_id"])
+                refs = None if kind == "qwen_custom" else self.conditioning(x["voice_id"], ref_id=x.get("ref_id"))
                 self._request(kind, "check", q, 0, refs)
             except (EngineError, textproc.TextError) as e:
                 raise EngineError(f"Line {i + 1}: {e}", "input") from e
@@ -538,7 +540,7 @@ class Studio:
             rows[i] = {"text": " ".join(s["text"] for s in plan["segments"] if s["text"]), "clean": x["text"], "line_id": x.get("id"), "voice_id": v["id"], "voice_name": v["name"],
                        "file": str(f), "duration": len(data) / sr, "sample_rate": sr, "seed": seed, "reached_limit": limit_hit,
                        "pause_before": float(x.get("pause_before") or 0), "pause_after": float(x.get("pause_after") or 0),
-                       "line": {k: q[k] for k in ("kind", "voice_id", "speaker", "language", "instruct", "params")}, "takes": [{"file": str(f), "seed": seed, "duration": len(data) / sr}]}
+                       "line": {**{k: q[k] for k in ("kind", "voice_id", "speaker", "language", "instruct", "params")}, "ref_id": x.get("ref_id")}, "takes": [{"file": str(f), "seed": seed, "duration": len(data) / sr}]}
             done += 1
         self.set_job(job, status="processing", stage="Building the timeline", progress=1.0)
         data, sr = self._join(rows, p)  # type: ignore[arg-type]
@@ -644,7 +646,7 @@ class Studio:
     def transcribe(self, file: Path, language: str) -> dict[str, Any]:
         s = self.stt()
         if not s["runtime"] or not s["model"]:
-            raise EngineError("Speech-to-text is optional and not set up yet. Install it in the Model Manager.", "setup")
+            raise EngineError("Speech-to-text is optional and not set up yet. Install it on the Models page.", "setup")
         r = system.run([sys.executable, "-I", str(Path(__file__).with_name("stt_worker.py")), s["runtime"], s["model"]["path"], str(file), language or "auto"], timeout=900)
         if r.returncode:
             raise EngineError("Transcription failed: " + r.stderr.strip()[-400:])

@@ -320,3 +320,30 @@ def test_folder_lock(tmp_path):
         FolderLock(tmp_path / "l")
     a.release()
     FolderLock(tmp_path / "l").release()
+
+
+def test_a_chosen_clip_replaces_the_main_recording(client):
+    v = make_voice(client, "Ala")
+    clip = finish(client, client.post("/api/jobs", json={"type": "reference", "payload": {"voice_id": v["id"], "kind": "drama3", "scripts": [{"text": "[whispering] Stay close.", "style": "whisper"}]}}).json())
+    ref = client.post(f"/api/voices/{v['id']}/refs", json={"generation_id": clip["result"]["generations"][0], "kind": "expressive", "style": "whisper"}).json()
+
+    def paths():
+        return [str(r[1]) for r in client.calls if r[0] == "run"]
+    for payload, uses in ({"ref_id": ref["id"]}, True), ({"ref_id": None}, False):
+        for kind in "drama3", "qwen_base":
+            client.calls.clear()
+            j = finish(client, client.post("/api/jobs", json={"type": "tts", "payload": {"kind": kind, "voice_id": v["id"], "text": "Come here.", **payload}}).json())
+            assert j["status"] == "completed", j
+            assert (ref["file"] in paths()[0]) is uses
+    # In a dialogue each line has its own mood, and redoing the line keeps it.
+    client.calls.clear()
+    lines = [{"voice_id": v["id"], "text": "One."}, {"voice_id": v["id"], "text": "Two.", "ref_id": ref["id"]}]
+    j = finish(client, client.post("/api/jobs", json={"type": "dialogue", "payload": {"lines": lines, "kind": "drama3"}}).json())
+    assert [ref["file"] in p for p in paths()] == [False, True]
+    client.calls.clear()
+    finish(client, client.post("/api/jobs", json={"type": "segment", "payload": {"generation_id": j["result"]["generations"][0], "index": 1}}).json())
+    assert ref["file"] in paths()[0]
+    # A clip of another voice, or a deleted one, is never used.
+    other = make_voice(client, "Bob")
+    j = finish(client, client.post("/api/jobs", json={"type": "tts", "payload": {"kind": "drama3", "voice_id": other["id"], "text": "Hi.", "ref_id": ref["id"]}}).json())
+    assert j["status"] == "failed" and "Choose another mood" in j["error"]

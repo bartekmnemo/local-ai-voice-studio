@@ -14,7 +14,7 @@ HERE = Path(__file__).resolve().parents[1]
 OUT = HERE / "github"
 SOURCE = [".gitignore", ".gitattributes", "README.md", "CHANGELOG.md", "THIRD_PARTY.md", "LICENSE", "scripts/*.py", "backend/requirements.txt", "backend/lavs/**/*.py", "backend/tests/**/*.py",
           "frontend/package.json", "frontend/package-lock.json", "frontend/index.html", "frontend/tsconfig*.json", "frontend/vite.config.ts", "frontend/src/**/*", "frontend/public/**/*",
-          "electron/package.json", "electron/package-lock.json", "electron/main.js", "electron/preload.js", "electron/updater.js", "electron/splash.html", "electron/icon.ico"]
+          "electron/package.json", "electron/package-lock.json", "electron/main.js", "electron/preload.js", "electron/updater.js", "electron/lang.js", "electron/splash.html", "electron/icon.ico"]
 
 repo, release = OUT / "repo", OUT / "release"
 for d in (repo, release):

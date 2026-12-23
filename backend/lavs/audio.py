@@ -27,7 +27,7 @@ class Tools:
     @classmethod
     def need(cls) -> str:
         if not cls.ffmpeg:
-            raise AudioError("FFmpeg is not set up yet. Open the Model Manager to select or install it.")
+            raise AudioError("FFmpeg is not set up yet. Open Models to select or install it.")
         return cls.ffmpeg
 
     @classmethod
@@ -326,7 +326,7 @@ FORMATS = {
 }
 PRESETS = [
     {"id": "original", "label": "Original model output", "about": "Untouched samples in a WAV file", "options": {"format": "wav", "bit_depth": 16}},
-    {"id": "reference", "label": "Clean cloning reference", "about": "Mono 24-bit WAV, peak at -3 dBFS", "options": {"format": "wav", "bit_depth": 24, "channels": 1, "peak_db": -3}},
+    {"id": "reference", "label": "Voice cloning", "about": "Mono 24-bit WAV, peak at -3 dBFS", "options": {"format": "wav", "bit_depth": 24, "channels": 1, "peak_db": -3}},
     {"id": "video", "label": "Video editing", "about": "48 kHz 24-bit WAV at -16 LUFS", "options": {"format": "wav", "sample_rate": 48000, "bit_depth": 24, "lufs": -16, "true_peak": -1}},
     {"id": "lipsync", "label": "Lip-sync reference", "about": "Mono 16 kHz 16-bit WAV", "options": {"format": "wav", "sample_rate": 16000, "bit_depth": 16, "channels": 1}},
     {"id": "social", "label": "Social media", "about": "MP3 192 kbps at -14 LUFS", "options": {"format": "mp3", "sample_rate": 44100, "bitrate": 192, "lufs": -14, "true_peak": -1}},

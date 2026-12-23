@@ -7,7 +7,9 @@ A Windows desktop app that designs, clones and performs voices on your own compu
 1. Download `Local-AI-Voice-Studio-Setup-<version>.exe` from the Releases page, run it and choose a folder. No administrator rights are needed.
 2. The installer is not code-signed, so Windows SmartScreen may show a warning. Choose **More info**, then **Run anyway**, if you trust its source.
 3. Start the app and choose a data folder. Voices, recordings, models and settings are kept there.
-4. Choose **Look for installed models**, or **Search a folder** if they are somewhere else. Add only what is missing. Each download shows its source, size, licence and folder, and starts only after you click.
+4. Choose **Find models automatically**, or **Choose a models folder** if they are somewhere else. Add only what is missing. Each download shows its source, size, licence and folder, and starts only after you click.
+
+The app is in English and Polish. It follows the Windows language, and you can change it on the first screen or in **Settings**. This does not limit which language your voices speak.
 
 You need Windows 10 or 11, 64-bit. An NVIDIA GPU is strongly recommended.
 
@@ -24,11 +26,11 @@ You need Windows 10 or 11, 64-bit. An NVIDIA GPU is strongly recommended.
 ## What each model can do
 
 - **VoiceDesign** makes a new voice from text. The same description can give a different speaker with each seed. Save a take, then clone from it to keep that speaker.
-- **Base** clones a voice. It accepts no emotion input, so the app says so and does not pretend otherwise.
+- **Base** clones a voice. It accepts no emotion input, but it follows the recording it hears: choose a whispering or excited clip as the **Mood** and it speaks that way.
 - **Drama 3** follows free-form directions such as `[whispering]` and needs an exact transcript of the reference. It performs native multi-speaker scenes.
 - **CustomVoice** uses official preset speakers with style instructions.
 
-Every tag in the Emotion Studio is marked as an official native tag, an official instruction, processing done by this app, experimental, or unsupported.
+Every tag on the Emotions page is marked as an official native tag, an official instruction, processing done by this app, experimental, or unsupported.
 
 ## Design decisions
 
@@ -49,7 +51,7 @@ When a new version is published, **Update available** appears in the status bar.
 
 ## Data and removal
 
-`%APPDATA%\Local AI Voice Studio` holds only the location of your data folder and window settings. Everything else is in the data folder you chose. Single folders can be moved to other drives in **Model Manager > Storage**. Uninstalling the app leaves all of this in place.
+`%APPDATA%\Local AI Voice Studio` holds only the location of your data folder and window settings. Everything else is in the data folder you chose. Single folders can be moved to other drives in **Models > Storage**. Uninstalling the app leaves all of this in place.
 
 ## Command-line options
 
@@ -80,7 +82,7 @@ The release description is shown in the app under **What's new**.
 ### Source layout
 
 - `backend/lavs`: FastAPI backend, job queue, SQLite library, engine control, audio processing
-- `frontend/src`: React interface
+- `frontend/src`: React interface. The English text is the key, and `pl.ts` holds the Polish version. `scripts/check_i18n.py` lists sentences that have none
 - `electron`: desktop window
 
 Licences are listed in [THIRD_PARTY.md](THIRD_PARTY.md).

@@ -284,7 +284,7 @@ def drama_request(text: str, params: dict[str, Any], *, seed: int, refs: list[di
                            "max_tokens": params.get("max_tokens") or frame_budget("drama3", text)}
     for r in refs or []:
         if not (r.get("transcript") or "").strip():
-            raise EngineError("Drama 3 needs the exact transcript of each reference recording. Add it in the Voice Library.", "input")
+            raise EngineError("Drama 3 needs the exact transcript of each reference recording. Add it in My voices.", "input")
     if refs and not multi and len(refs) == 1:
         req["voice_ref"] = refs[0]["path"]
         o["reference_text"] = refs[0]["transcript"].strip()

@@ -72,7 +72,7 @@ def registry() -> dict[str, Any]:
             "drama3": "Directions in [square brackets] are free-form: any language, any wording. They apply from that point on. "
                       "The local port is experimental, and some directions can produce long reactions or drop words.",
             "qwen_instruct": "VoiceDesign and CustomVoice take one written instruction for the whole passage. Tags are not part of Qwen3-TTS.",
-            "qwen_base": "The cloning checkpoint has no emotion input. Delivery follows the reference recording.",
+            "qwen_base": "This model cannot act out emotions. It speaks the way the voice's main recording sounds.",
         },
         "sources": {"drama3": [FISH_DOC, FISH_CARD], "qwen": [QWEN_DOC]},
     }

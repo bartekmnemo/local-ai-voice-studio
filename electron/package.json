@@ -1,7 +1,7 @@
 {
   "name": "local-ai-voice-studio",
   "productName": "Local AI Voice Studio",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Local AI voice production studio",
   "author": "Local AI Voice Studio",
   "main": "main.js",
@@ -20,6 +20,7 @@
       "main.js",
       "preload.js",
       "updater.js",
+      "lang.js",
       "splash.html",
       "icon.ico"
     ],

@@ -7,6 +7,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const createUpdater = require("./updater");
+const { tr, current, remember, system } = require("./lang");
 
 const NAME = app.getName(); // productName in package.json
 const arg = n => { const a = process.argv.find(x => x === `--${n}` || x.startsWith(`--${n}=`)); return a ? a.split("=").slice(1).join("=") || true : null; };
@@ -79,7 +80,7 @@ async function recover() {
 }
 async function fatal(e) {
   log("ERROR", e.stack || e); if (quitting) return;
-  const r = await dialog.showMessageBox(win, { type: "error", title: NAME, message: "The studio could not start", detail: `${e.message}\n\nYour voices and recordings are not affected.`, buttons: ["Try again", "Show log", "Close"], defaultId: 0, cancelId: 2, noLink: true });
+  const r = await dialog.showMessageBox(win, { type: "error", title: NAME, message: tr("The studio could not start"), detail: `${tr(e.message)}\n\n${tr("Your voices and recordings are not affected.")}`, buttons: ["Try again", "Show log", "Close"].map(tr), defaultId: 0, cancelId: 2, noLink: true });
   if (r.response === 1) shell.showItemInFolder(logFile() ?? path.join(app.getPath("userData"), "desktop.log"));
   if (r.response === 2) { quitting = true; return app.quit(); }
   crashes = []; connect().catch(fatal);
@@ -105,10 +106,10 @@ function bounds() {
 function createWindow() {
   const b = bounds();
   win = new BrowserWindow({ ...b, minWidth: 900, minHeight: 600, title: NAME, backgroundColor: "#151619", icon: path.join(__dirname, "icon.ico"), show: false, autoHideMenuBar: true,
-    webPreferences: { preload: path.join(__dirname, "preload.js"), contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false, backgroundThrottling: false } });
+    webPreferences: { preload: path.join(__dirname, "preload.js"), contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false, backgroundThrottling: false, additionalArguments: [`--system-language=${system()}`] } });
   if (b.maximized) win.maximize();
   win.once("ready-to-show", () => win.show());
-  win.loadFile(path.join(__dirname, "splash.html"));
+  win.loadFile(path.join(__dirname, "splash.html"), { hash: current() === "pl" ? encodeURIComponent(tr("Starting…")) : "" });
   const wc = win.webContents, ours = u => origin && (u === origin || u.startsWith(origin + "/"));
   wc.on("will-navigate", (e, u) => { if (!ours(u)) e.preventDefault(); });
   wc.setWindowOpenHandler(({ url }) => { if (/^https:\/\//.test(url)) shell.openExternal(url); return { action: "deny" }; });
@@ -119,7 +120,7 @@ function createWindow() {
     if (z) { wc.setZoomLevel(Math.max(-2, Math.min(4, wc.getZoomLevel() + z))); e.preventDefault(); } else if (i.key === "0") { wc.setZoomLevel(0); e.preventDefault(); }
   });
   wc.on("context-menu", (_, p) => {
-    const f = p.editFlags, items = p.isEditable ? [{ role: "undo", enabled: f.canUndo }, { role: "redo", enabled: f.canRedo }, { type: "separator" }, { role: "cut", enabled: f.canCut }, { role: "copy", enabled: f.canCopy }, { role: "paste", enabled: f.canPaste }, { type: "separator" }, { role: "selectAll" }] : p.selectionText.trim() ? [{ role: "copy" }] : [];
+    const f = p.editFlags, items = p.isEditable ? [{ role: "undo", label: tr("Undo"), enabled: f.canUndo }, { role: "redo", label: tr("Redo"), enabled: f.canRedo }, { type: "separator" }, { role: "cut", label: tr("Cut"), enabled: f.canCut }, { role: "copy", label: tr("Copy"), enabled: f.canCopy }, { role: "paste", label: tr("Paste"), enabled: f.canPaste }, { type: "separator" }, { role: "selectAll", label: tr("Select all") }] : p.selectionText.trim() ? [{ role: "copy", label: tr("Copy") }] : [];
     if (items.length) Menu.buildFromTemplate(items).popup({ window: win });
   });
   win.on("close", async e => {
@@ -128,7 +129,7 @@ function createWindow() {
     const ask = js => Promise.race([wc.executeJavaScript(js, true), new Promise(r => setTimeout(r, 2500, null))]).catch(() => null);
     const busy = await ask("window.__busy ? window.__busy() : null");
     if (busy) {
-      const r = await dialog.showMessageBox(win, { type: "question", title: NAME, message: "Close the studio now?", detail: busy, buttons: ["Close", "Keep working"], defaultId: 1, cancelId: 1, noLink: true });
+      const r = await dialog.showMessageBox(win, { type: "question", title: NAME, message: tr("Close the studio now?"), detail: busy, buttons: ["Close", "Keep working"].map(tr), defaultId: 1, cancelId: 1, noLink: true });
       if (r.response === 1) return;
     }
     await shutDown(); log("INFO", "closed"); app.exit(0);
@@ -147,6 +148,7 @@ const updater = createUpdater({
 
 const trusted = e => origin && e.senderFrame && e.senderFrame.origin === origin;
 const handle = (name, f) => ipcMain.handle(name, (e, ...a) => { if (!trusted(e)) throw new Error("Not allowed"); return f(...a); });
+handle("language", l => remember(l));
 handle("pickFolder", async (title, start) => { const o = { title: String(title), properties: ["openDirectory", "createDirectory"] }; if (start && fs.existsSync(start)) o.defaultPath = start; const r = await dialog.showOpenDialog(win, o); return r.canceled ? null : r.filePaths[0]; });
 handle("pickFile", async (title, ext) => { const r = await dialog.showOpenDialog(win, { title: String(title), properties: ["openFile"], filters: ext?.length ? [{ name: ext.map(x => x.toUpperCase()).join(", "), extensions: ext.map(String) }] : [] }); return r.canceled ? null : r.filePaths[0]; });
 handle("reveal", async p => { const f = path.normalize(String(p)); if (!path.isAbsolute(f) || !fs.existsSync(f)) return; if (fs.statSync(f).isDirectory()) await shell.openPath(f); else shell.showItemInFolder(f); });
