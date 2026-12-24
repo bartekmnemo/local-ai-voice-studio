@@ -13,7 +13,7 @@ SRC = HERE / "frontend" / "src"
 STR = r'"((?:[^"\\]|\\.)*)"'
 # Lists of labels that live outside any function, so they are translated where they are shown.
 TABLES = {"main.tsx": ["MENU"], "components.tsx": ["CLIP_LABEL", "TYPE_LABEL", "ENGINE_BADGE"], "ui.tsx": ["STAGE"], "pages/manage.tsx": ["STATUS", "JOB_TYPE", "KINDS"],
-          "pages/system.tsx": ["INSTALL", "SLOTS", "KEYS"], "pages/create.tsx": ["TRAITS", "MORE"], "pages/edit.tsx": ["OPN"]}
+          "pages/system.tsx": ["INSTALL", "SLOTS", "KEYS"], "pages/create.tsx": ["TRAITS", "MORE"], "pages/edit.tsx": ["OPN"], "pages/script.tsx": ["COLUMNS"]}
 SAME = re.compile(r"^(ok|warn|bad|engine|tool|model|ffmpeg|dashboard|[a-z_0-9]+|\?|Qwen3(-TTS)?( \w+)?|Fish Audio Drama 3|Drama 3|FFmpeg|[^A-Za-z]*|(\W|\{\d\}|kHz|dBFS|LUFS|Hz|dB|GB|MB|KB|kbps|ms|s|SHA-256|PyTorch|Python|Local AI Voice Studio)*)$")
 
 

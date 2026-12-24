@@ -175,6 +175,23 @@ def assemble(parts: list[dict[str, Any]], crossfade_ms: float = 0, gap_ms: float
     return (np.concatenate(out) if out else np.zeros((0, 1), np.float32)), sr, spans
 
 
+def place(parts: list[dict[str, Any]], gap_ms: float = 0) -> tuple[np.ndarray, int, list[tuple[float, float]]]:
+    """One track with every file at its own time. Each part: file, start (seconds). A part without a time follows the one before it."""
+    loaded = [load(Path(p["file"])) for p in parts]
+    sr = max((s for _, s in loaded), default=24000)
+    clips = [resample(d.mean(axis=1, keepdims=True), s, sr) for d, s in loaded]
+    spans, end = [], 0
+    for p, d in zip(parts, clips):
+        at = round(p["start"] * sr) if p.get("start") is not None else end + (int(gap_ms * sr / 1000) if spans else 0)
+        end = at + len(d)
+        spans.append((at, end))
+    out = np.zeros((max((b for _, b in spans), default=0), 1), np.float32)
+    for d, (a, b) in zip(clips, spans):
+        out[a:b] += d
+    peak = float(np.abs(out).max()) if len(out) else 0.0
+    return (out / peak * .99 if peak > 1 else out), sr, [(a / sr, b / sr) for a, b in spans]
+
+
 # ---- Non-destructive edit list ----
 OPS = ("trim", "delete", "silence", "insert", "fade_in", "fade_out", "gain", "normalize_peak", "normalize_lufs", "speed", "stretch", "pitch",
        "highpass", "denoise", "resample", "channels", "trim_silence", "mute")
@@ -281,6 +298,41 @@ def apply_op(data: np.ndarray, sr: int, op: dict[str, Any]) -> tuple[np.ndarray,
         raise AudioError("Everything is quieter than that threshold.")
     pad = int(_num(op, "pad", 0, 5, 0.05) * sr)
     return data[max(0, loud[0] - pad):loud[-1] + pad + 1], sr
+
+
+def speech_span(data: np.ndarray, sr: int) -> tuple[int, int]:
+    """Where the voice starts and ends, with a little room for a breath and the last sound."""
+    level, w = np.abs(data).max(axis=1), max(1, sr // 100)
+    n = len(level) // w
+    if not n or level.max() < 1e-5:
+        return 0, len(data)
+    blocks = level[:n * w].reshape(n, w).max(axis=1)
+    on = np.flatnonzero(blocks > level.max() * .02)
+    return max(0, int(on[0] * w - .02 * sr)), min(len(data), int((on[-1] + 1) * w + .06 * sr))
+
+
+def fit(data: np.ndarray, sr: int, seconds: float, top: float = 1.25, exact: bool = False) -> tuple[np.ndarray, dict[str, float]]:
+    """Makes a line as long as its place in a film. The pitch stays, and the pace changes by `top` at most.
+
+    Without `exact`, a line that is short enough keeps its pace. What still does not fit is reported as `over`, never cut off."""
+    a, b = speech_span(data, sr)
+    clip, natural = data[a:b], (b - a) / sr
+    need = natural / seconds
+    ratio = min(need, top) if need > 1.005 else max(need, 1 / min(top, 1.15)) if exact and need < .995 else 1.0
+    if ratio != 1.0:
+        clip = pipe(clip, sr, _tempo(ratio))[0]  # measured on real lines: it keeps a single voice cleaner than rubberband
+    want = round(seconds * sr)
+    if (ratio == need or need <= 1.005) and len(clip) > want:
+        clip = clip[:want]  # rounding only
+    if len(clip) > 2:
+        clip = clip.copy()
+        k = min(len(clip) // 2, int(.005 * sr))
+        clip[:k] *= np.linspace(0, 1, k, dtype=np.float32)[:, None]
+        clip[len(clip) - k:] *= np.linspace(1, 0, k, dtype=np.float32)[:, None]
+    over = round(max(0.0, len(clip) / sr - seconds), 3)
+    if exact and len(clip) < want:
+        clip = np.concatenate([clip, np.zeros((want - len(clip), clip.shape[1]), np.float32)])
+    return clip, {"natural": round(natural, 3), "ratio": round(ratio, 4), "over": over if over > .05 else 0.0, "cut": round(a / sr, 4)}
 
 
 def to_lufs(data: np.ndarray, sr: int, target: float, true_peak: float) -> tuple[np.ndarray, dict[str, Any]]:

@@ -23,7 +23,7 @@ export function useUpdates() {
 export function UpdateStatus() {
   const u = use(s => s.update);
   if (!u || !["available", "downloading", "ready"].includes(u.status)) return null;
-  return <button type="button" onClick={openUpdate} style={{ color: "var(--ac)" }}>{u.status === "available" ? <>{T("Update")} <b>{u.version}</b> {T("available")}</> : u.status === "ready" ? <>{T("Update")} <b>{u.version}</b> {T("ready to install")}</> : <>{T("Downloading update")} <b>{Math.round((u.progress ?? 0) * 100)}%</b></>}</button>;
+  return <button type="button" className="pill" onClick={openUpdate}>{u.status === "available" ? <>{T("Update")} <b>{u.version}</b> {T("available")}</> : u.status === "ready" ? <>{T("Update")} <b>{u.version}</b> {T("ready to install")}</> : <>{T("Downloading update")} <b>{Math.round((u.progress ?? 0) * 100)}%</b></>}</button>;
 }
 
 export function UpdateDialog() {

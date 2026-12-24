@@ -30,6 +30,10 @@ You need Windows 10 or 11, 64-bit. An NVIDIA GPU is strongly recommended.
 - **Drama 3** follows free-form directions such as `[whispering]` and needs an exact transcript of the reference. It performs native multi-speaker scenes.
 - **CustomVoice** uses official preset speakers with style instructions.
 
+**Full script** records a whole script line by line. It reads pasted text, Word, Excel, CSV and text files, gives each character a voice, and records only the lines that are new or changed. You can save all lines at once, named by line ID or by number and character. Lines can have a set length for dubbing, typed in or read from time columns or subtitles (SRT, VTT). The app then changes the pace within the limit you choose, keeps the pitch, and tells you which lines are still too long.
+
+**Subtitles** (SRT) can be saved with any recording, dialogue or script. The app knows the words already, so it needs no speech recognition: it splits the text into short subtitles and matches them to the pauses in the recording.
+
 **Fixing one word** needs no speech recognition. The same voice says the words before and after the spot, these two helpers are matched to the recording by sound, and the new word is joined where both versions sound alike. The code is in `backend/lavs/splice.py`.
 
 Every tag on the Emotions page is marked as an official native tag, an official instruction, processing done by this app, experimental, or unsupported.

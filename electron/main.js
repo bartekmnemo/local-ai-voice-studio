@@ -118,6 +118,8 @@ function bounds() {
 function createWindow() {
   const b = bounds();
   win = new BrowserWindow({ ...b, minWidth: 900, minHeight: 600, title: NAME, backgroundColor: "#151619", icon: path.join(__dirname, "icon.ico"), show: false, autoHideMenuBar: true,
+    // The page draws the top bar. Windows still draws its own three buttons on it, so snapping and touch keep working.
+    titleBarStyle: "hidden", titleBarOverlay: { color: "#00000000", symbolColor: "#a0a5b0", height: 40 },
     webPreferences: { preload: path.join(__dirname, "preload.js"), contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false, backgroundThrottling: false, additionalArguments: [`--system-language=${system()}`] } });
   if (b.maximized) win.maximize();
   win.once("ready-to-show", () => win.show());

@@ -16,6 +16,7 @@ import threading
 import time
 import urllib.request
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from http.cookies import SimpleCookie
 from pathlib import Path
@@ -26,7 +27,7 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Red
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
-from . import audio, caps, catalog, system, textproc
+from . import audio, caps, catalog, script, subtitles, system, textproc
 from .core import APP_NAME, APP_VERSION, CATEGORIES, CATEGORY_LABELS, Config, Store, log, new_id, now
 from .downloads import UA, resolve_files, safe_extract
 from .engine import EngineError
@@ -665,7 +666,7 @@ def create(token: str, frontend: Path | None) -> FastAPI:
         return {"characters": textproc.text_length_for(seconds, language, rate)}
 
     # ---- jobs ----
-    JOB_TYPES = {"design", "tts", "dialogue", "segment", "reference"}
+    JOB_TYPES = {"design", "tts", "dialogue", "segment", "reference", "script"}
 
     @app.get("/api/jobs")
     def jobs(limit: int = 300) -> Any:
@@ -680,6 +681,8 @@ def create(token: str, frontend: Path | None) -> FastAPI:
             raise fail("Unknown job type.")
         if t == "tts":
             studio().tts_plan(p)
+        if t == "script":
+            studio().script_lines(str(p.get("script_id")))
         title = b.get("title") or re.sub(r"\s+", " ", str(p.get("text") or p.get("description") or t))[:90]
         return studio().enqueue(t, p, title, batch)
 
@@ -796,6 +799,8 @@ def create(token: str, frontend: Path | None) -> FastAPI:
                 a.append(val)
         if favorite:
             w.append("favorite=1")
+        if not (kind or ids or favorite or q or project):
+            w.append("kind!='line'")  # hundreds of script lines would bury everything else
         if ids:
             lst = ids.split(",")[:500]
             w.append(f"id IN ({','.join('?' * len(lst))})")
@@ -863,19 +868,23 @@ def create(token: str, frontend: Path | None) -> FastAPI:
 
     @app.post("/api/export")
     def export(b: dict = Body(...)) -> Any:
-        """Body: generation_ids or a rendered path, options, optional folder and name."""
+        """Body: generation_ids or a rendered path, options, optional folder, name and subtitles."""
         s = studio()
         o = b.get("options") or {}
         folder = Path(b.get("folder") or s.cfg.dir("exports"))
         if not folder.is_absolute():
             raise fail("Choose a full folder path.")
-        items = [(inside(gen(i)["file"]), out_name(o.get("template", ""), gen(i), n)) for n, i in enumerate(b.get("generation_ids") or [])]
+        gens = [gen(i) for i in b.get("generation_ids") or []]
+        items = [(inside(g["file"]), out_name(o.get("template", ""), g, n)) for n, g in enumerate(gens)]
         if b.get("path"):
             items.append((inside(b["path"]), audio.safe_name(b.get("name") or "edited audio")))
         if not items:
             raise fail("Nothing was selected for export.")
         ext = audio.FORMATS.get(o.get("format", "wav"), {"ext": "wav"})["ext"]
-        return {"files": [audio.export(src, audio.unique(folder / f"{audio.safe_name(b['name']) if b.get('name') and len(items) == 1 else name}.{ext}"), o) for src, name in items]}
+        files: list[Any] = [audio.export(src, audio.unique(folder / f"{audio.safe_name(b['name']) if b.get('name') and len(items) == 1 else name}.{ext}"), o) for src, name in items]
+        if b.get("subtitles"):
+            files += [p for f, g, (src, _) in zip(files[:], gens, items) for p in subtitles.save(audio.unique(Path(f["file"]).with_suffix(".srt")), subtitles.of_recording(g, src))]
+        return {"files": files}
 
     @app.post("/api/generations/{id_}/export-dialogue")
     def export_dialogue(id_: str, b: dict = Body(...)) -> Any:
@@ -887,14 +896,10 @@ def create(token: str, frontend: Path | None) -> FastAPI:
         (folder / "Transcript.txt").write_text(g["clean_text"] + "\n", "utf-8")
         made.append(str(folder / "Transcript.txt"))
         if rows:
-            def stamp(t: float) -> str:
-                ms = round(t * 1000)
-                return f"{ms // 3600000:02d}:{ms // 60000 % 60:02d}:{ms // 1000 % 60:02d},{ms % 1000:03d}"
-            srt = "\n".join(f"{i + 1}\n{stamp(r['start'])} --> {stamp(r['end'])}\n{r['voice_name']}: {textproc.spoken(r['clean'])}\n" for i, r in enumerate(rows))
-            (folder / "Subtitles.srt").write_text(srt, "utf-8")
+            made += subtitles.save(folder / "Subtitles.srt", subtitles.of_recording(g, inside(g["file"])), names=True)
             mark = [{"line": i + 1, "speaker": r["voice_name"], "text": r["clean"], "start": r["start"], "end": r["end"], "seed": r["seed"]} for i, r in enumerate(rows)]
             (folder / "Timing.json").write_text(json.dumps({"duration": g["duration"], "lines": mark}, ensure_ascii=False, indent=2), "utf-8")
-            made += [str(folder / "Subtitles.srt"), str(folder / "Timing.json")]
+            made.append(str(folder / "Timing.json"))
             if b.get("lines", True):
                 for i, r in enumerate(rows):
                     made.append(audio.export(inside(r["file"]), folder / "Lines" / f"{i + 1:03d} {audio.safe_name(r['voice_name'])}.{ext}", o)["file"])
@@ -917,6 +922,74 @@ def create(token: str, frontend: Path | None) -> FastAPI:
                     finally:
                         tmp.unlink(missing_ok=True)
         return {"folder": str(folder), "files": made, "separate": bool(rows)}
+
+    # ---- scripts ----
+    @app.post("/api/script/parse")
+    async def parse_script(file: UploadFile = File(...), options: str = Form("{}")) -> Any:
+        """Reads a script for review. Nothing is saved or recorded yet."""
+        o = json.loads(options)
+        raw = await file.read(50_000_001)
+        if len(raw) > 50_000_000:
+            raise fail("This file is too large to read.")
+        return await run_in_threadpool(script.parse, raw, Path(file.filename or "").name, o.get("columns"), str(o.get("sheet") or ""), max(1.0, min(240.0, float(o.get("fps") or 25))))
+
+    @app.get("/api/script/{id_}/recordings")
+    def script_recordings(id_: str) -> Any:
+        rows = studio().db.all("SELECT * FROM generations WHERE group_id=? AND kind='line' ORDER BY created, rowid", (id_,))
+        for r in rows:
+            r["missing"] = not (r["file"] and os.path.exists(r["file"]))
+        return rows
+
+    @app.post("/api/script/{id_}/fit")
+    def fit_script(id_: str) -> Any:
+        """Fits finished recordings to the lengths that the script asks for now."""
+        return {"count": len(studio().fit_script(id_))}
+
+    @app.post("/api/script/export")
+    def export_script(b: dict = Body(...)) -> Any:
+        """Body: items (recording id, file name, character, text, start), options, and optionally one joined file, with or without the times and subtitles."""
+        s, o, items = studio(), b.get("options") or {"format": "wav"}, b.get("items") or []
+        if not items:
+            raise fail("Nothing was selected for export.")
+        base = Path(b.get("folder") or s.cfg.dir("exports"))
+        if not base.is_absolute():
+            raise fail("Choose a full folder path.")
+        folder, ext, used, work = audio.unique(base / audio.safe_name(b.get("name") or "Script")), audio.FORMATS[o.get("format", "wav")]["ext"], set(), []
+        for x in items:
+            sub = audio.safe_name(x.get("who") or "-") if b.get("by_character") else ""
+            name = n = re.sub(r"(?i)\.(wav|mp3|ogg|flac|m4a|opus)$", "", audio.safe_name(x["name"]))
+            k = 2
+            while (sub.lower(), n.lower()) in used:
+                n, k = f"{name} ({k})", k + 1
+            used.add((sub.lower(), n.lower()))
+            work.append((inside(gen(x["id"])["file"]), folder / sub / f"{n}.{ext}"))
+        with ThreadPoolExecutor(4) as pool:
+            made = list(pool.map(lambda w: audio.export(w[0], w[1], o), work))
+        files = [m["file"] for m in made]
+        with open(folder / "Script.csv", "w", encoding="utf-8-sig", newline="") as f:
+            out = csv.writer(f, delimiter=system.list_separator())
+            timed = any(x.get("start") is not None for x in items)
+            out.writerow(["File", "Character", "Text", "Seconds", *(["Start"] if timed else [])])
+            for x, m in zip(items, made):
+                out.writerow([str(Path(m["file"]).relative_to(folder)), x.get("who") or "", textproc.spoken(x.get("text") or ""), round(m["duration"], 2), *([x.get("start") if x.get("start") is not None else ""] if timed else [])])
+        files.append(str(folder / "Script.csv"))
+        if b.get("whole"):
+            tmp = s.cfg.dir("cache") / f"script-{new_id()}.wav"
+            try:
+                gap = max(0.0, min(10000.0, float(b.get("gap_ms") or 0)))
+                if b.get("timed"):
+                    data, sr, spans = audio.place([{"file": str(w[0]), "start": min(86400.0, max(0.0, float(x["start"]))) if x.get("start") is not None else None} for w, x in zip(work, items)], gap)
+                else:
+                    data, sr, spans = audio.assemble([{"file": str(w[0])} for w in work], gap_ms=gap)
+                audio.save(tmp, data, sr)
+                files.insert(0, audio.export(tmp, audio.unique(folder / f"{audio.safe_name(b.get('name') or 'Script')}.{ext}"), o)["file"])
+                if b.get("subtitles"):
+                    with ThreadPoolExecutor(4) as pool:
+                        found = pool.map(lambda w: subtitles.of_recording(gen(w[0]["id"]), w[1][0], w[2][0], w[0].get("who") or ""), zip(items, work, spans))
+                        files += subtitles.save(audio.unique(Path(files[0]).with_suffix(".srt")), [c for part in found for c in part], names=b["subtitles"] == "names")
+            finally:
+                tmp.unlink(missing_ok=True)
+        return {"folder": str(folder), "files": files, "count": len(work)}
 
     # ---- editor ----
     @app.post("/api/edit/render")
@@ -986,18 +1059,25 @@ def create(token: str, frontend: Path | None) -> FastAPI:
         return {"ok": True}
 
     @app.get("/api/documents")
-    def documents(kind: str = "", project: str = "") -> Any:
+    def documents(kind: str = "", project: str = "", brief: bool = False) -> Any:
         w, a = "1=1", []
         for c, v in (("kind", kind), ("project_id", project)):
             if v:
                 w += f" AND {c}=?"
                 a.append(v)
-        return studio().db.all(f"SELECT * FROM documents WHERE {w} ORDER BY updated DESC", a)
+        return studio().db.all(f"SELECT {'id,project_id,kind,name,created,updated' if brief else '*'} FROM documents WHERE {w} ORDER BY updated DESC", a)
+
+    @app.get("/api/documents/{id_}")
+    def document(id_: str) -> Any:
+        d = studio().db.one("SELECT * FROM documents WHERE id=?", (id_,))
+        if not d:
+            raise KeyError(id_)
+        return d
 
     @app.put("/api/documents/{id_}")
     def put_document(id_: str, b: dict = Body(...)) -> Any:
         s = studio()
-        if not re.fullmatch(r"[a-z0-9-]{4,40}", id_) or b.get("kind") not in ("script", "dialogue", "edit"):
+        if not re.fullmatch(r"[a-z0-9-]{4,40}", id_) or b.get("kind") not in ("script", "dialogue", "edit", "scenario"):
             raise fail("Unknown document.")
         old = s.db.one("SELECT * FROM documents WHERE id=?", (id_,))
         row = {"id": id_, "project_id": b.get("project_id"), "kind": b["kind"], "name": str(b.get("name") or "Untitled")[:120], "data": b.get("data") or {}, "created": old["created"] if old else now(), "updated": now()}
@@ -1010,7 +1090,10 @@ def create(token: str, frontend: Path | None) -> FastAPI:
         return row
 
     @app.delete("/api/documents/{id_}")
-    def delete_document(id_: str) -> Any:
+    def delete_document(id_: str, recordings: bool = False) -> Any:
+        if recordings:
+            for g in studio().db.all("SELECT id FROM generations WHERE group_id=? AND kind='line'", (id_,)):
+                delete_generation(g["id"])
         studio().db.run("DELETE FROM documents WHERE id=?", (id_,))
         return {"ok": True}
 

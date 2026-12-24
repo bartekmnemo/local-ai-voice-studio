@@ -50,9 +50,12 @@ export function persist(key: string, value: unknown) {
   pending["ui." + key] = value;
   state = { ...state, boot: { ...state.boot, settings: { ...state.boot.settings, ["ui." + key]: value } } };
   clearTimeout(timer);
-  timer = window.setTimeout(flush, 500);
+  timer = window.setTimeout(saveUi, 500);
 }
-export async function flush() { clearTimeout(timer); const b = { ...pending }; for (const k in pending) delete pending[k]; if (Object.keys(b).length) await api("/settings", b, "PUT").catch(() => { for (const k in b) pending[k] ??= b[k]; }); }
+/** Other unsaved work, such as an open script, that has to be written before the window closes. */
+export const flushers = new Set<() => Promise<unknown>>();
+async function saveUi() { clearTimeout(timer); const b = { ...pending }; for (const k in pending) delete pending[k]; if (Object.keys(b).length) await api("/settings", b, "PUT").catch(() => { for (const k in b) pending[k] ??= b[k]; }); }
+export async function flush() { await Promise.all([saveUi(), ...[...flushers].map(f => f().catch(() => { }))]); }
 /** State that survives page changes and restarts. Stored in the user's own library, not in the browser. */
 export function usePersisted<T>(key: string, initial: T): [T, (v: T | ((p: T) => T)) => void] {
   const start = state.boot?.settings["ui." + key];
@@ -89,10 +92,10 @@ function onJob(raw: Job) {
 }
 /** Lets the player follow backend events without the store having to know about it. */
 const listeners: Record<string, ((d: any) => void)[]> = {};
-export const onEvent = (type: string, f: (d: any) => void) => { (listeners[type] ??= []).push(f); };
+export const onEvent = (type: string, f: (d: any) => void) => { (listeners[type] ??= []).push(f); return () => { listeners[type] = listeners[type].filter(x => x !== f); }; };
 /** Starts a job the user is waiting for, so its recording may play by itself. Extra clips and queued work stay silent. */
 export async function submit(type: string, payload: Dict, extra: Dict = {}): Promise<Job> {
-  const own = !extra.batch && type !== "reference", live = own && type === "tts" && state.boot?.settings.autoplay !== false;
+  const own = !extra.batch && type !== "reference" && (type !== "script" || payload.lines?.length === 1), live = own && (type === "tts" || type === "script") && state.boot?.settings.autoplay !== false;
   const j = await api<Job>("/jobs", { type, payload: live ? { ...payload, live } : payload, ...extra }); if (own) listeners.started?.forEach(f => f(j)); onJob(j); return j;
 }
 export const gens = async (ids: string[]): Promise<Gen[]> => ids.length ? (await api("/generations?ids=" + ids.join(","))).items.sort((a: Gen, b: Gen) => ids.indexOf(a.id) - ids.indexOf(b.id)) : [];

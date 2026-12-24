@@ -436,3 +436,14 @@ def folder_size(path: Path) -> int:
             except OSError:
                 pass
     return total
+
+
+def list_separator() -> str:
+    """The character Excel expects between CSV columns on this computer: a semicolon in Poland, a comma in the US."""
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Control Panel\International") as k:
+            v = str(winreg.QueryValueEx(k, "sList")[0])
+    except OSError:
+        return ","
+    return v if v in (",", ";", "|", "\t") else ","

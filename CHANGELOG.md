@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.4.0
+
+- Full script: paste a script or open a Word, Excel, CSV or text file, choose a voice for each character, and record all lines in one go. Every line is its own recording that you can hear, change and record again.
+- Only new and changed lines are recorded. When you load a new version of a script, the lines that stayed the same keep their recordings.
+- Save all lines at once. Files are named by line ID or by number and character, with a list for Excel and, if you like, one file with the whole script.
+- Dubbing lengths: give a line its time in seconds, or load it with the script from a table or subtitles (SRT, VTT). The app fits the recording without changing the pitch, asks Drama 3 for a faster or slower take when needed, and marks lines that are still too long. Nothing is ever cut off.
+- One file with the whole script can place every line at its time, ready to put under a film.
+- Subtitles: save an SRT file with any recording, or one for the whole script, with or without the names of the characters. Long texts are split into short subtitles that follow the pauses of the voice.
+- A new top bar: the app name and menu are in one place, and the icon no longer shows twice.
+
 ## 1.3.0
 
 - A new recording plays by itself. With Drama 3 you hear the beginning while the rest is still being made (about a second after you click, once the model is loaded). You can turn this off in Settings.

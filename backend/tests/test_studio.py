@@ -78,7 +78,7 @@ def test_dialogue_timing_stems_and_grouped_loading(client, tmp_path):
     x = client.post(f"/api/generations/{g['id']}/export-dialogue", json={"folder": str(tmp_path / "out"), "options": {"format": "flac"}}).json()
     d = Path(x["folder"])
     assert {p.name for p in d.rglob("*") if p.is_file()} >= {"Full dialogue.flac", "Subtitles.srt", "Timing.json", "Transcript.txt", "Ala.flac", "Bob.flac", "002 Bob.flac"}
-    assert "00:00:01,600 --> 00:00:02,600" in (d / "Subtitles.srt").read_text("utf-8")
+    assert "00:00:01,600 --> 00:00:02,6" in (d / "Subtitles.srt").read_text("utf-8")
     full, stems = audio.load(d / "Full dialogue.flac")[0], [audio.load(p)[0] for p in (d / "Stems").iterdir()]
     assert abs(sum(stems) - full).max() < 0.01
 

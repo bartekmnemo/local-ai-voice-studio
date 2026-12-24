@@ -12,7 +12,9 @@ let raf = 0;
 const tick = () => { if (s.loop && el.currentTime >= s.loop.b) { el.pause(); el.currentTime = s.loop.a; } set({ time: el.currentTime }); if (!el.paused) raf = requestAnimationFrame(tick); };
 el.onplay = () => { set({ playing: true }); cancelAnimationFrame(raf); tick(); };
 el.onpause = () => { if (!live) set({ playing: false, time: el.currentTime }); };
-el.onended = () => set({ playing: false });
+el.onended = () => { const n = after.shift(); if (n) { open(n, 0, true); return; } set({ playing: false }); };
+/** What plays next when a whole script is listened to. Any other click on a recording ends the list. */
+let after: Track[] = [];
 el.onseeked = () => { if (!live) set({ time: el.currentTime }); };
 el.onloadedmetadata = () => set({ duration: el.duration });
 el.onerror = () => { if (el.getAttribute("src")) { set({ playing: false }); toast(T("This recording could not be played. The file may have been moved."), "error"); } };
@@ -88,8 +90,11 @@ onEvent("job", async (j: Job) => {
 
 export const player = {
   get: () => s,
+  /** Plays several recordings in order. */
+  list(ts: Track[]) { if (!ts.length) return; player.toggle(ts[0], 0); after = ts.slice(1); },
   /** Plays a track, or toggles it when it is already the current one. `at` keeps the position for A/B comparison. */
   toggle(t: Track, at?: number) {
+    if (s.track?.path !== t.path || at !== undefined) after = [];
     if (live && s.track?.path === t.path && at === undefined) return player.playPause();
     if (live) close();
     if (s.track?.path === t.path && at === undefined) return void (el.paused ? play() : el.pause());
@@ -107,6 +112,8 @@ export const player = {
   swap(t: Track) { if (live) close(); const at = el.currentTime, on = !el.paused; el.src = media(t.path); el.playbackRate = s.rate; set({ track: t, loop: null, live: false }); el.addEventListener("loadedmetadata", () => { el.currentTime = Math.min(at, el.duration); if (on) play(); }, { once: true }); },
   rate(r: number) { set({ rate: r }); el.playbackRate = r; if (live) settle(!live.paused); },
   volume(v: number) { el.volume = v; if (live) live.gain.gain.value = v; set({ volume: v }); },
-  stop() { close(); el.pause(); el.removeAttribute("src"); set({ track: null, playing: false, time: 0, duration: 0, live: false }); },
+  stop() { after = []; close(); el.pause(); el.removeAttribute("src"); set({ track: null, playing: false, time: 0, duration: 0, live: false }); },
 };
+/** Whether this very file is playing. Lists use it, so that a thousand rows do not redraw on every frame. */
+export const usePlaying = (path: string) => useSyncExternalStore(f => { subs.add(f); return () => subs.delete(f); }, () => s.playing && s.track?.path === path);
 export const usePlayer = () => useSyncExternalStore(f => { subs.add(f); return () => subs.delete(f); }, () => s);

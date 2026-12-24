@@ -4,14 +4,16 @@ from __future__ import annotations
 import base64
 import io
 import json
+import math
 import os
 import random
 import shutil
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import numpy as np
 import soundfile as sf
@@ -29,6 +31,22 @@ DEFAULT_SETTINGS = {
     "scan_folders": [], "export": {"format": "wav", "bit_depth": 16, "template": "{voice} {date} {time}"},
     "queue_paused": False, "gap_ms": 120, "ui": {}, "speaking_rate": 1.0, "autoplay": True,
 }
+
+
+class Later(Exception):
+    """A long job steps back, so that a single recording started in the meantime does not have to wait for it."""
+
+
+def line_fit(doc: dict[str, Any], x: dict[str, Any]) -> dict[str, Any] | None:
+    """The length that a script line has to keep, if any."""
+    secs, top = x.get("secs"), doc.get("fit_max") or 1.25
+    if doc.get("fit") == "off" or isinstance(secs, bool) or not isinstance(secs, (int, float)) or not .1 <= secs <= 3600:
+        return None
+    return {"seconds": round(float(secs), 3), "max": max(1.0, min(2.0, float(top))), "exact": doc.get("fit") == "exact"}
+
+
+def same_fit(a: dict[str, Any] | None, b: dict[str, Any] | None) -> bool:
+    return bool(a) == bool(b) and all((a or {}).get(k) == (b or {}).get(k) for k in ("seconds", "max", "exact"))
 
 
 class Studio:
@@ -50,7 +68,7 @@ class Studio:
                     f"WHERE status IN ({','.join('?' * len(ACTIVE))})", (now(), *ACTIVE))
         if os.environ.get("LAVS_SAFE_MODE"):
             self.db.set_setting("queue_paused", True)
-        self.wake = threading.Event()
+        self.wake, self.fitting = threading.Event(), threading.Lock()
         self.closing = False
         self.current: str | None = None
         self.stop_after = False
@@ -288,6 +306,9 @@ class Studio:
             try:
                 result = getattr(self, f"_do_{j['type']}")(j["id"], j["payload"])
                 self.set_job(j["id"], status="completed", stage="", progress=1.0, result=result, finished=now())
+            except Later:
+                self.db.update("jobs", j["id"], {"status": "pending", "stage": "", "position": (self.db.one("SELECT MAX(position) p FROM jobs") or {})["p"] + 1})
+                self._job_event(j["id"])
             except Cancelled:
                 if self.closing:
                     self.db.update("jobs", j["id"], {"status": "pending", "stage": "", "progress": None})
@@ -420,50 +441,91 @@ class Studio:
             self._request(kind, "check", p, 0, refs)  # reject bad input before a slow model load
         name = self.voice(p["voice_id"])["name"] if p.get("voice_id") else next((s["label"] for s in catalog.PRESET_SPEAKERS if s["id"] == p.get("speaker")), "")
         model = self._load(job, kind, p)
-        n, ids, group, segs = max(1, min(8, int(p.get("candidates") or 1))), [], new_id(), plan["segments"]
+        n, ids, group = max(1, min(8, int(p.get("candidates") or 1))), [], new_id()
+        voiced = sum(bool(s["text"]) for s in plan["segments"])
+        for c in range(n):
+            ids.append(self._say(job, p, plan, refs, model, name, self._seed(p, c), group, live=bool(p.get("live")) and c == 0,  # only the first version is played while it is made
+                                 stage=lambda done, c=c: {"progress": (c * voiced + done) / (n * voiced),
+                                                          "stage": (f"Version {c + 1} of {n}, " if n > 1 else "") + f"part {done + 1} of {voiced}"},
+                                 joining=lambda c=c: {"stage": "Joining the parts", "progress": (c + 1) / n})["id"])
+        return {"generations": ids}
+
+    def _say(self, job: str, p: dict[str, Any], plan: dict[str, Any], refs: list[dict[str, Any]] | None, model: dict[str, Any], name: str, seed: int, group: str, *,
+             stage: Callable[[int], dict[str, Any]], joining: Callable[[], dict[str, Any]], live: bool = False, out: str = "tts") -> dict[str, Any]:
+        """One recording of a text, part by part."""
+        kind, segs = p["kind"], plan["segments"]
         voiced = sum(bool(s["text"]) for s in segs)
         gap = 0.0 if p.get("crossfade_ms") else float(self.setting("gap_ms") if p.get("gap_ms") is None else p["gap_ms"])
         about = sum(textproc.estimate_seconds(s["text"]) + (s["pause_after"] + gap) / 1000 for s in segs)
-        for c in range(n):
-            seed, t, done, gid = self._seed(p, c), time.monotonic(), 0, new_id()
-            folder, rows, prev, silence = self.out_dir(p.get("project_id")), [], None, 0.0
-            live = bool(p.get("live")) and c == 0  # only the first version is played while it is made
-            for i, s in enumerate(segs):
-                row = {"text": s["text"], "pause_after": s["pause_after"], "seed": seed, "file": None, "takes": []}
-                silence += segs[i - 1]["pause_after"] + gap if i else 0
-                if s["text"]:
-                    self.set_job(job, status="generating", progress=(c * voiced + done) / (n * voiced),
-                                 stage=(f"Version {c + 1} of {n}, " if n > 1 else "") + f"part {done + 1} of {voiced}")
-                    before = [silence]
+        t, done, gid = time.monotonic(), 0, new_id()
+        folder, rows, prev, silence = self.out_dir(p.get("project_id")), [], None, 0.0
+        if p.get("fit"):
+            rows, seed = self._timed(job, p, segs, refs, seed, folder / "parts", gid, lambda: self.set_job(job, status="generating", **stage(0)))
+            segs = []
+        for i, s in enumerate(segs):
+            row = {"text": s["text"], "pause_after": s["pause_after"], "seed": seed, "file": None, "takes": []}
+            silence += segs[i - 1]["pause_after"] + gap if i else 0
+            if s["text"]:
+                self.set_job(job, status="generating", **stage(done))
+                before = [silence]
 
-                    def hear(piece: bytes, before: list[float] = before) -> None:
-                        self._live(job, piece, before[0], about)
-                        before[0] = 0.0
-                    wav, meta = self.engine.synthesize(self._request(kind, s["text"], p, seed, refs, [prev] if prev and p.get("continuity") else None),
-                                                       **({"on_audio": hear} if live and kind == "drama3" else {}))
-                    if live and kind != "drama3" and voiced > 1:
-                        hear(wav)  # Qwen is much faster than speech, so whole parts are quick enough
-                    silence = 0.0
-                    f, dur, sr = self._take(folder / "parts", f"{gid}-{i:03d}-0.wav", wav)
-                    row |= {"file": str(f), "duration": dur, "sample_rate": sr, "reached_limit": meta["reached_limit"],
-                            "takes": [{"file": str(f), "seed": seed, "duration": dur}]}
-                    if kind == "drama3":
-                        prev = {"text": s["text"], "audio_path": str(f)}
-                    done += 1
+                def hear(piece: bytes, before: list[float] = before) -> None:
+                    self._live(job, piece, before[0], about)
+                    before[0] = 0.0
+                wav, meta = self.engine.synthesize(self._request(kind, s["text"], p, seed, refs, [prev] if prev and p.get("continuity") else None),
+                                                   **({"on_audio": hear} if live and kind == "drama3" else {}))
+                if live and kind != "drama3" and voiced > 1:
+                    hear(wav)  # Qwen is much faster than speech, so whole parts are quick enough
+                silence = 0.0
+                f, dur, sr = self._take(folder / "parts", f"{gid}-{i:03d}-0.wav", wav)
+                row |= {"file": str(f), "duration": dur, "sample_rate": sr, "reached_limit": meta["reached_limit"],
+                        "takes": [{"file": str(f), "seed": seed, "duration": dur}]}
+                if kind == "drama3":
+                    prev = {"text": s["text"], "audio_path": str(f)}
+                done += 1
+            rows.append(row)
+        self.set_job(job, status="processing", **joining())
+        return self._finish_tts(job, gid, group, kind, model, name, p, plan, rows, seed, time.monotonic() - t, out)
+
+    def _timed(self, job: str, p: dict[str, Any], segs: list[dict[str, Any]], refs: list[dict[str, Any]] | None, seed: int, folder: Path, gid: str,
+               tell: Callable[[], None]) -> tuple[list[dict[str, Any]], int]:
+        """A line that has to last a given time. If the first take is far off, Drama 3 is asked for another pace, and the closest take stays."""
+        fit, best = p["fit"], None
+        for k in range(3):
+            hint = "" if not best or p["kind"] != "drama3" else ("[speaking quickly] ", "[speaking very fast, in a hurry] ")[k - 1] if best[0] > 0 else "[speaking slowly] "
+            rows, prev, s_ = [], None, (seed + k * 7919) % 2**31
+            for i, s in enumerate(segs):
+                row = {"text": s["text"], "pause_after": s["pause_after"], "seed": s_, "file": None, "takes": []}
+                if s["text"]:
+                    tell()
+                    wav, meta = self.engine.synthesize(self._request(p["kind"], hint + s["text"], p, s_, refs, [prev] if prev and p.get("continuity") else None))
+                    f, dur, sr = self._take(folder, f"{gid}-{i:03d}-{k}.wav", wav)
+                    row |= {"file": str(f), "duration": dur, "sample_rate": sr, "reached_limit": meta["reached_limit"], "takes": [{"file": str(f), "seed": s_, "duration": dur}]}
+                    prev = {"text": s["text"], "audio_path": str(f)} if p["kind"] == "drama3" else None
                 rows.append(row)
-            self.set_job(job, status="processing", stage="Joining the parts", progress=(c + 1) / n)
-            ids.append(self._finish_tts(job, gid, group, kind, model, name, p, plan, rows, seed, time.monotonic() - t)["id"])
-        return {"generations": ids}
+            data, sr = self._join(rows, {**p, "fit": None})
+            a, b = audio.speech_span(data, sr)
+            off = math.log((b - a) / sr / fit["seconds"])
+            if off < 0 and not fit["exact"]:
+                off = 0.0  # shorter than its place is fine
+            old, best = best, (off, rows, s_) if not best or abs(off) < abs(best[0]) else best
+            for r in (rows if best is old else old[1] if old else []):
+                if r["file"]:
+                    Path(r["file"]).unlink(missing_ok=True)
+            limit = math.log(fit["max"])
+            if -.1 <= best[0] <= min(.12, limit) or (k and best[0] < -.35) or best[0] > limit + .3:  # another take cannot bridge a big gap
+                break
+        return best[1], best[2]  # type: ignore[index]
 
     def _finish_tts(self, job: str, gid: str, group: str, kind: str, model: dict[str, Any], name: str, p: dict[str, Any], plan: dict[str, Any],
-                    rows: list[dict[str, Any]], seed: int, elapsed: float) -> dict[str, Any]:
+                    rows: list[dict[str, Any]], seed: int, elapsed: float, out: str = "tts") -> dict[str, Any]:
         data, sr = self._join(rows, p)
         self.set_job(job, status="saving", stage="Saving")
         f = self.out_dir(p.get("project_id")) / f"speech-{gid}.wav"
         audio.save(f, data, sr)
         keep = {k: p.get(k) for k in ("voice_id", "speaker", "kind", "language", "instruct", "params", "session", "limit", "gap_ms", "crossfade_ms", "continuity", "all_refs",
-                                      "ref_id", "raw", "skip_lexicon", "text", "candidates", "seed", "project_id") if p.get(k) is not None}
-        return self._insert_generation(id=gid, kind="tts", job_id=job, group_id=group, engine=catalog.KINDS[kind]["engine"], model_id=kind,
+                                      "ref_id", "raw", "skip_lexicon", "text", "candidates", "seed", "project_id", "line_id", "fit") if p.get(k) is not None}
+        return self._insert_generation(id=gid, kind=out, job_id=job, group_id=group, engine=catalog.KINDS[kind]["engine"], model_id=kind,
                                        model_file=model["detail"].get("name", ""), voice_id=p.get("voice_id"), voice_name=name, clean_text=p["text"],
                                        model_input=json.dumps({"segments": [r["text"] for r in rows], "instruct": plan["instruct"]}, ensure_ascii=False),
                                        params={**keep, "session_used": self.engine.state.get("options"), "warnings": plan["warnings"]}, seed=seed, file=str(f),
@@ -474,7 +536,33 @@ class Studio:
         data, sr, spans = audio.assemble(rows, crossfade_ms=xf, gap_ms=0 if xf else float(self.setting("gap_ms") if gap is None else gap))
         for r, (a, b) in zip(rows, spans):
             r["start"], r["end"] = round(a, 4), round(b, 4)
+        if f := p.get("fit"):
+            data, info = audio.fit(data, sr, f["seconds"], f["max"], f["exact"])
+            f |= info
+            for r in rows:
+                r["start"], r["end"] = (round(min(len(data) / sr, max(0.0, (r[k] - info["cut"]) / info["ratio"])), 4) for k in ("start", "end"))
         return data, sr
+
+    def fit_script(self, script_id: str) -> list[dict[str, Any]]:
+        """Brings finished recordings to the lengths that the script asks for now. Nothing is recorded again."""
+        with self.fitting:
+            doc, lines = self.script_lines(script_id)
+            newest, every = self._script_done(script_id)
+            todo = []
+            for x in lines:
+                g = self._chosen(x, newest, every)
+                if g and not same_fit(g["params"].get("fit"), x["fit"]):
+                    todo.append((g["id"], x["fit"]))
+
+            def one(w: tuple[str, dict[str, Any] | None]) -> dict[str, Any] | None:
+                g = self.db.one("SELECT * FROM generations WHERE id=?", (w[0],))
+                try:
+                    return self.rejoin({**g, "params": {**g["params"], "fit": w[1]}}, g["segments"]) if g else None
+                except (audio.AudioError, OSError) as e:
+                    log.warning("line not fitted: %s", e)
+                    return None
+            with ThreadPoolExecutor(4) as pool:
+                return [g for g in pool.map(one, todo) if g]
 
     def _do_segment(self, job: str, p: dict[str, Any]) -> dict[str, Any]:
         """Regenerate a single part or dialogue line. All earlier takes are kept."""
@@ -555,14 +643,16 @@ class Studio:
               "takes": [*r["takes"], {"file": str(f), "seed": seed, "duration": len(out) / sr, "text": plan["text"], "fix": [round(a, 3), round(b, 3)]}]}
         self._retext(g, rows, i, old)
         done = self.rejoin(g, rows)
-        return {"generations": [done["id"]], "at": round(max(rows[i]["start"], rows[i]["start"] + a - 1.5), 3), "fixed": [round(rows[i]["start"] + a, 3), round(rows[i]["start"] + b, 3)]}
+        rate = (done["params"].get("fit") or {}).get("ratio") or 1.0
+        a, b = rows[i]["start"] + a / rate, rows[i]["start"] + b / rate
+        return {"generations": [done["id"]], "at": round(max(rows[i]["start"], a - 1.5), 3), "fixed": [round(a, 3), round(b, 3)]}
 
     def rejoin(self, g: dict[str, Any], rows: list[dict[str, Any]]) -> dict[str, Any]:
         data, sr = self._join(rows, g["params"])
         f = Path(g["file"])
-        new = f.with_name(f"{g['kind'] if g['kind'] != 'tts' else 'speech'}-{g['id']}-{new_id()[:6]}.wav")
+        new = f.with_name(f"{g['kind'] if g['kind'] not in ('tts', 'line') else 'speech'}-{g['id']}-{new_id()[:6]}.wav")
         audio.save(new, data, sr)
-        self.db.update("generations", g["id"], {"segments": rows, "file": str(new), "duration": len(data) / sr, "sample_rate": sr})
+        self.db.update("generations", g["id"], {"segments": rows, "file": str(new), "duration": len(data) / sr, "sample_rate": sr, "params": g["params"]})
         out = self.db.one("SELECT * FROM generations WHERE id=?", (g["id"],))
         bus.emit("generation", out)
         return out  # type: ignore[return-value]
@@ -624,6 +714,104 @@ class Studio:
                                     clean_text="\n".join(f"{r['voice_name']}: {r['clean']}" for r in rows), params={"method": "lines", "gap_ms": p.get("gap_ms"), "document_id": p.get("document_id")},  # type: ignore[index]
                                     seed=seed0, file=str(f), duration=len(data) / sr, sample_rate=sr, segments=rows, project_id=p.get("project_id"), elapsed=time.monotonic() - t)
         return {"generations": [g["id"]]}
+
+    # ---- scripts ----
+    def script_lines(self, script_id: str) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        """The saved script, with the voice and mood of the character filled in for every line."""
+        d = self.db.one("SELECT * FROM documents WHERE id=? AND kind='scenario'", (script_id,))
+        if not d:
+            raise EngineError("This script no longer exists.", "input")
+        doc = {**d["data"], "project_id": d["project_id"]}
+        cast = {c["name"].lower(): c for c in doc.get("cast") or []}
+        out = []
+        for x in doc.get("lines") or []:
+            c = cast.get(x["who"].lower()) or {}
+            out.append({**x, "fit": line_fit(doc, x), "voice_id": c.get("voice_id"), "ref_id": None if x.get("ref_id") == "-" else x.get("ref_id") or c.get("ref_id")})  # "-" is the normal mood
+        return doc, out
+
+    def _script_done(self, script_id: str) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+        """The newest recording of every line, and all of them by id."""
+        rows = self.db.all("SELECT id,job_id,voice_id,clean_text,params,created FROM generations WHERE group_id=? AND kind='line' ORDER BY created, rowid", (script_id,))
+        return {r["params"].get("line_id"): r for r in rows}, {r["id"]: r for r in rows}
+
+    @staticmethod
+    def _chosen(x: dict[str, Any], newest: dict[str, dict[str, Any]], every: dict[str, dict[str, Any]]) -> dict[str, Any] | None:
+        """The recording that a line uses: the newest, unless the user went back to an earlier one after it was made."""
+        g = newest.get(x["id"])
+        return every.get(x.get("use"), g) if g and g["created"] <= (x.get("use_at") or 0) else g
+
+    def _do_script(self, job: str, p: dict[str, Any]) -> dict[str, Any]:
+        """Records the lines of a script one after another. Every line is saved at once, so a stopped job loses nothing.
+
+        `lines` limits the job to some lines. `again` records them even if they are ready."""
+        sid, only, before = p["script_id"], p.get("lines"), self.job(job)["result"] or {}
+        failed: dict[str, str] = {e["line"]: e["error"] for e in before.get("errors", [])}
+        made: list[str] = list(before.get("generations", []))
+        while True:
+            doc, lines = self.script_lines(sid)  # read again every time, so edits made meanwhile count
+            newest, every = self._script_done(sid)
+
+            def ready(x: dict[str, Any]) -> bool:
+                g = newest.get(x["id"])
+                if not g or (p.get("again") and g["job_id"] != job):
+                    return False
+                if g["job_id"] != job:
+                    g = self._chosen(x, newest, every) or g
+                return bool(p.get("again") or g["voice_id"] == x["voice_id"] and g["params"].get("ref_id") == x["ref_id"]
+                            and x["text"] in (g["params"].get("text"), g["clean_text"]))
+            wanted = [x for x in lines if x["voice_id"] and textproc.spoken(x["text"]) and (only is None or x["id"] in only)]
+            todo = [x for x in wanted if x["id"] not in failed and not ready(x)]
+            if not todo:
+                break
+            if len(wanted) > 1 and self.db.one("SELECT 1 one FROM jobs WHERE status='pending' AND batch=0 AND (type!='script' OR json_array_length(payload,'$.lines')=1) LIMIT 1"):
+                self.set_job(job, result={"errors": [{"line": k, "error": e} for k, e in failed.items()], "generations": made})
+                raise Later
+            kinds = {}
+            for x in todo:
+                try:
+                    kinds[x["id"]] = self.line_kind(x["voice_id"], doc.get("kind") or "drama3")
+                except (EngineError, KeyError) as e:
+                    failed[x["id"]] = str(e) if isinstance(e, EngineError) else "This voice no longer exists."
+            todo = [x for x in todo if x["id"] in kinds]
+            if not todo:
+                continue
+            # One model at a time: lines for the loaded one come first.
+            loaded = self.engine.state.get("kind")
+            x = min(todo, key=lambda y: (kinds[y["id"]] != loaded, kinds[y["id"]]))
+            kind, v = kinds[x["id"]], self.voice(x["voice_id"])
+            q = {"kind": kind, "voice_id": x["voice_id"], "speaker": v["preset_speaker"], "ref_id": x["ref_id"], "text": x["text"], "language": doc.get("language") or "auto", "continuity": True,
+                 "params": {**(v["params"] if catalog.KINDS[kind]["engine"] == catalog.KINDS.get(v["engine"] or kind, {}).get("engine") else {}), **((doc.get("params") or {}).get(catalog.KINDS[kind]["engine"]) or {})},
+                 "project_id": doc.get("project_id"), "line_id": x["id"], "fit": x["fit"], "reduced": p.get("reduced"), "force": p.get("force")}
+            done = len(wanted) - len(todo)
+            state = {"now": x["id"], "errors": [{"line": k, "error": e} for k, e in failed.items()], "generations": made}
+            try:
+                plan = self.tts_plan(q)
+                refs = None if kind == "qwen_custom" else self.conditioning(x["voice_id"], ref_id=x["ref_id"])
+                self._request(kind, "check", q, 0, refs)
+                model = self._load(job, kind, q)
+                step = {"stage": f"Line {done + 1} of {len(wanted)}", "progress": done / len(wanted)}
+                self.set_job(job, result=state)
+                g = self._say(job, q, plan, refs, model, v["name"], self._seed({"seed": doc.get("seed")}), sid, stage=lambda _: step, joining=lambda: step, live=bool(p.get("live")) and not x["fit"], out="line")
+                made.append(g["id"])
+            except (EngineError, textproc.TextError, audio.AudioError, FileNotFoundError) as e:
+                if getattr(e, "kind", "input") not in ("input", "engine"):
+                    self.set_job(job, result=state)
+                    raise  # no memory, no model or a crash would hit every line
+                log.warning("script line failed: %s", e)
+                failed[x["id"]] = str(e)
+                if len(failed) >= 5 and not made:
+                    raise EngineError(str(e), getattr(e, "kind", "input")) from e
+        if failed and not made and len(failed) == len(wanted) == 1:
+            raise EngineError(next(iter(failed.values())), "input")
+        return {"generations": made, "errors": [{"line": k, "error": e} for k, e in failed.items()]}
+
+    def line_kind(self, voice_id: str, wish: str) -> str:
+        """The chosen model, or the one that fits when this voice cannot use it."""
+        v = self.voice(voice_id)
+        if v["type"] == "preset":
+            return "qwen_custom"
+        m = next((r for r in v["refs"] if r["is_master"]), None)
+        return "qwen_base" if wish == "drama3" and m and not (m["transcript"] or "").strip() else wish
 
     def native_scene(self, p: dict[str, Any], lines: list[dict[str, Any]]) -> tuple[str, list[dict[str, Any]], dict[str, int], list[str]]:
         cast: dict[str, int] = {}
