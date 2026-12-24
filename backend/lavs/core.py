@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 APP_NAME = "Local AI Voice Studio"
-APP_VERSION = "1.2.0"
+APP_VERSION = "1.3.0"
 CATEGORIES = ("runtime", "models", "cache", "voices", "projects", "exports", "backups", "logs")
 CATEGORY_LABELS = {
     "runtime": "Engines and runtime", "models": "AI model weights", "cache": "Inference and download cache",

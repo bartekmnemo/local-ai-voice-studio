@@ -40,7 +40,7 @@ def client(tmp_path, monkeypatch):
         calls.append(("load", model["component"], reduced))
         self._set(status="ready", model="fake", kind=model["component"], options={})
 
-    def fake_synth(self, request, timeout=0):
+    def fake_synth(self, request, timeout=0, on_audio=None):
         calls.append(("run", request))
         for _ in range(int(20 * getattr(engine, "TEST_DELAY", 0))):
             self._check_cancel()
@@ -49,7 +49,10 @@ def client(tmp_path, monkeypatch):
         if "OOM" in request["text"]:
             raise engine.EngineError("CUDA out of memory", "oom")
         drama = "text_chunk_size" in request["options"]
-        return wav_bytes(1.0, sr=44100 if drama else 24000, hz=200 + request["seed"] % 100), {"sample_rate": 0, "reached_limit": False, "timing": {}}
+        out = wav_bytes(1.0, sr=44100 if drama else 24000, hz=200 + request["seed"] % 100)
+        if on_audio:
+            on_audio(out)
+        return out, {"sample_rate": 0, "reached_limit": False, "timing": {}}
     monkeypatch.setattr(engine.Engine, "load", fake_load)
     monkeypatch.setattr(engine.Engine, "synthesize", fake_synth)
     monkeypatch.setattr(system, "standard_locations", lambda m: [])

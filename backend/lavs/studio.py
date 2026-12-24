@@ -1,6 +1,8 @@
 """Studio service: component registry, voice references, and the persistent generation queue."""
 from __future__ import annotations
 
+import base64
+import io
 import json
 import os
 import random
@@ -12,8 +14,9 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+import soundfile as sf
 
-from . import audio, catalog, system, textproc
+from . import audio, catalog, splice, system, textproc
 from .core import APP_VERSION, CATEGORIES, Config, FolderLock, Store, log, new_id, now, setup_logging
 from .downloads import Downloads
 from .engine import Cancelled, Engine, EngineError, drama_request, qwen_request
@@ -24,7 +27,7 @@ USABLE = ("ready", "unverified")
 DEFAULT_SETTINGS = {
     "session.qwen": {}, "session.drama3": {}, "segment_limit": {"qwen": 600, "drama3": 280}, "idle_unload_min": 10,
     "scan_folders": [], "export": {"format": "wav", "bit_depth": 16, "template": "{voice} {date} {time}"},
-    "queue_paused": False, "gap_ms": 120, "ui": {}, "speaking_rate": 1.0,
+    "queue_paused": False, "gap_ms": 120, "ui": {}, "speaking_rate": 1.0, "autoplay": True,
 }
 
 
@@ -404,6 +407,11 @@ class Studio:
         plan["instruct"] = p.get("instruct") or "" if kind == "qwen_custom" else ""
         return plan
 
+    def _live(self, job: str, wav: bytes, silence_ms: float, about: float) -> None:
+        """Sends a piece of the recording to the window, which can play it before the whole is ready."""
+        data, sr = sf.read(io.BytesIO(wav), dtype="int16", always_2d=True)
+        bus.emit("live", {"job": job, "sr": sr, "silence": silence_ms / 1000, "about": round(about, 1), "pcm": base64.b64encode(data[:, 0].tobytes()).decode()})
+
     def _do_tts(self, job: str, p: dict[str, Any]) -> dict[str, Any]:
         kind = p["kind"]
         plan = self.tts_plan(p)
@@ -414,15 +422,28 @@ class Studio:
         model = self._load(job, kind, p)
         n, ids, group, segs = max(1, min(8, int(p.get("candidates") or 1))), [], new_id(), plan["segments"]
         voiced = sum(bool(s["text"]) for s in segs)
+        gap = 0.0 if p.get("crossfade_ms") else float(self.setting("gap_ms") if p.get("gap_ms") is None else p["gap_ms"])
+        about = sum(textproc.estimate_seconds(s["text"]) + (s["pause_after"] + gap) / 1000 for s in segs)
         for c in range(n):
             seed, t, done, gid = self._seed(p, c), time.monotonic(), 0, new_id()
-            folder, rows, prev = self.out_dir(p.get("project_id")), [], None
+            folder, rows, prev, silence = self.out_dir(p.get("project_id")), [], None, 0.0
+            live = bool(p.get("live")) and c == 0  # only the first version is played while it is made
             for i, s in enumerate(segs):
                 row = {"text": s["text"], "pause_after": s["pause_after"], "seed": seed, "file": None, "takes": []}
+                silence += segs[i - 1]["pause_after"] + gap if i else 0
                 if s["text"]:
                     self.set_job(job, status="generating", progress=(c * voiced + done) / (n * voiced),
                                  stage=(f"Version {c + 1} of {n}, " if n > 1 else "") + f"part {done + 1} of {voiced}")
-                    wav, meta = self.engine.synthesize(self._request(kind, s["text"], p, seed, refs, [prev] if prev and p.get("continuity") else None))
+                    before = [silence]
+
+                    def hear(piece: bytes, before: list[float] = before) -> None:
+                        self._live(job, piece, before[0], about)
+                        before[0] = 0.0
+                    wav, meta = self.engine.synthesize(self._request(kind, s["text"], p, seed, refs, [prev] if prev and p.get("continuity") else None),
+                                                       **({"on_audio": hear} if live and kind == "drama3" else {}))
+                    if live and kind != "drama3" and voiced > 1:
+                        hear(wav)  # Qwen is much faster than speech, so whole parts are quick enough
+                    silence = 0.0
                     f, dur, sr = self._take(folder / "parts", f"{gid}-{i:03d}-0.wav", wav)
                     row |= {"file": str(f), "duration": dur, "sample_rate": sr, "reached_limit": meta["reached_limit"],
                             "takes": [{"file": str(f), "seed": seed, "duration": dur}]}
@@ -468,6 +489,8 @@ class Studio:
         kind, seed = q["kind"], int(p["seed"]) if p.get("seed") is not None else random.SystemRandom().randrange(2**31)
         old, text = r["text"], (p.get("text") or "").strip() or r["text"]
         refs = None if kind == "qwen_custom" else self.conditioning(q["voice_id"], bool(q.get("all_refs")) and kind == "drama3", q.get("ref_id"))
+        if p.get("fix"):
+            return self._fix(job, g, rows, i, q, kind, seed, refs, p["fix"])
         prev = None
         if kind == "drama3" and gp.get("continuity") and i and rows[i - 1].get("file"):
             prev = [{"text": rows[i - 1]["text"], "audio_path": rows[i - 1]["file"]}]
@@ -475,14 +498,64 @@ class Studio:
         self.set_job(job, status="generating", stage=f"Part {i + 1}", progress=None)
         wav, meta = self.engine.synthesize(self._request(kind, text, q, seed, refs, prev))
         f, dur, sr = self._take(self.out_dir(g["project_id"]) / "parts", f"{g['id']}-{i:03d}-{new_id()[:6]}.wav", wav)
+        r["takes"] = [{"text": old, **t} for t in r.get("takes", [])]
         r |= {"text": text, "file": str(f), "duration": dur, "sample_rate": sr, "seed": seed, "reached_limit": meta["reached_limit"],
-              "takes": [*r.get("takes", []), {"file": str(f), "seed": seed, "duration": dur}]}
-        if text != old:  # transcripts, subtitles and search must follow the edited words
-            r["clean"] = text
-            whole = "\n".join(f"{x['voice_name']}: {x['clean']}" for x in rows) if g["kind"] == "dialogue" else \
-                g["clean_text"].replace(old, text, 1) if old in g["clean_text"] else " ".join(x.get("clean") or x["text"] for x in rows if x["text"])
-            self.db.update("generations", g["id"], {"clean_text": whole})
-        return {"generations": [self.rejoin(g, rows)["id"]]}
+              "takes": [*r["takes"], {"file": str(f), "seed": seed, "duration": dur, "text": text}]}
+        self._retext(g, rows, i, old)
+        done = self.rejoin(g, rows)
+        return {"generations": [done["id"]], "at": rows[i]["start"]}
+
+    def _retext(self, g: dict[str, Any], rows: list[dict[str, Any]], i: int, old: str) -> None:
+        """Transcripts, subtitles and search must follow the edited words."""
+        text = rows[i]["text"]
+        if text == old:
+            return
+        shown = rows[i].get("clean")
+        rows[i]["clean"] = text
+        whole = "\n".join(f"{x['voice_name']}: {x['clean']}" for x in rows) if g["kind"] == "dialogue" else \
+            next((g["clean_text"].replace(o, text, 1) for o in (old, shown) if o and o in g["clean_text"]), None) or \
+            " ".join(x.get("clean") or x["text"] for x in rows if x["text"])
+        self.db.update("generations", g["id"], {"clean_text": whole})
+        g["clean_text"] = whole
+
+    def _fix(self, job: str, g: dict[str, Any], rows: list[dict[str, Any]], i: int, q: dict[str, Any], kind: str, seed: int,
+             refs: list[dict[str, Any]] | None, fix: dict[str, Any]) -> dict[str, Any]:
+        """Says one spot again and puts it into the recording. The rest of the recording keeps its exact sound."""
+        r = rows[i]
+        plan = splice.plan(r["text"], int(fix["start"]), int(fix["end"]), str(fix.get("text") or ""))
+        x, sr = audio.load(Path(r["file"]))
+        self._load(job, kind, q)
+        eng = catalog.KINDS[kind]["engine"]
+
+        def say(text: str, refs_: list[dict[str, Any]] | None, prev: list[dict[str, str]] | None = None, s: int = seed) -> tuple[np.ndarray, int]:
+            wav, _ = self.engine.synthesize(self._request(kind, text, q, s, refs_, prev))
+            y, ysr = sf.read(io.BytesIO(wav), dtype="float32", always_2d=True)
+            return audio.resample(y.mean(axis=1, keepdims=True), ysr, sr), sr
+        steps = [s for s in ("before", "after") if plan[s]]
+        near: dict[str, tuple[np.ndarray, int] | None] = {"before": None, "after": None}
+        for k, s in enumerate(steps):
+            self.set_job(job, status="generating", stage="Finding the word", progress=k / (len(steps) + 1))
+            for attempt in range(2):
+                y = say(plan[s], refs, s=(seed + attempt * 7919) % 2**31)
+                if len(y[0]) / sr < 2.2 * textproc.estimate_seconds(plan[s]) + 1.5:  # a runaway helper would only mislead
+                    near[s] = y
+                    break
+        self.set_job(job, status="generating", stage="Saying it again", progress=len(steps) / (len(steps) + 1))
+        # A changed word is spoken in the manner of the old recording. The same word is not, or its mistake would come back.
+        changed, long_enough = plan["changed"], len(x) / sr > 3
+        prev = [{"text": r["text"], "audio_path": r["file"]}] if changed and eng == "drama3" and len(x) / sr < 30 else None
+        mine = [{"path": r["file"], "transcript": textproc.spoken(r["text"]), "id": "take"}] if changed and kind == "qwen_base" and long_enough and len(x) / sr < 30 else refs
+        new = say(plan["say"], mine, prev)
+        out, (a, b) = splice.repair((x, sr), new, near["before"], near["after"], plan)
+        f = self.out_dir(g["project_id"]) / "parts" / f"{g['id']}-{i:03d}-{new_id()[:6]}.wav"
+        audio.save(f, out, sr)
+        old = r["text"]
+        r["takes"] = [{"text": old, **t} for t in r.get("takes", [])]
+        r |= {"text": plan["text"], "file": str(f), "duration": len(out) / sr, "seed": seed,
+              "takes": [*r["takes"], {"file": str(f), "seed": seed, "duration": len(out) / sr, "text": plan["text"], "fix": [round(a, 3), round(b, 3)]}]}
+        self._retext(g, rows, i, old)
+        done = self.rejoin(g, rows)
+        return {"generations": [done["id"]], "at": round(max(rows[i]["start"], rows[i]["start"] + a - 1.5), 3), "fixed": [round(rows[i]["start"] + a, 3), round(rows[i]["start"] + b, 3)]}
 
     def rejoin(self, g: dict[str, Any], rows: list[dict[str, Any]]) -> dict[str, Any]:
         data, sr = self._join(rows, g["params"])

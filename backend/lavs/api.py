@@ -836,7 +836,9 @@ def create(token: str, frontend: Path | None) -> FastAPI:
         r = g["segments"][int(b["index"])]
         t = r["takes"][int(b["take"])]
         inside(t["file"])
-        r |= {"file": t["file"], "seed": t["seed"], "duration": t["duration"]}
+        old = r["text"]
+        r |= {"file": t["file"], "seed": t["seed"], "duration": t["duration"], "text": t.get("text") or old}
+        studio()._retext(g, g["segments"], int(b["index"]), old)
         return studio().rejoin(g, g["segments"])
 
     @app.post("/api/generations/{id_}/timing")

@@ -30,6 +30,8 @@ You need Windows 10 or 11, 64-bit. An NVIDIA GPU is strongly recommended.
 - **Drama 3** follows free-form directions such as `[whispering]` and needs an exact transcript of the reference. It performs native multi-speaker scenes.
 - **CustomVoice** uses official preset speakers with style instructions.
 
+**Fixing one word** needs no speech recognition. The same voice says the words before and after the spot, these two helpers are matched to the recording by sound, and the new word is joined where both versions sound alike. The code is in `backend/lavs/splice.py`.
+
 Every tag on the Emotions page is marked as an official native tag, an official instruction, processing done by this app, experimental, or unsupported.
 
 ## Design decisions

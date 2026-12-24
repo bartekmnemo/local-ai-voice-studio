@@ -58,3 +58,13 @@ details>summary{cursor:pointer;color:var(--mu);user-select:none}details>summary:
 kbd{font:11px var(--m);border:1px solid var(--line2);border-radius:4px;padding:1px 5px;background:var(--s2)}
 .boot{height:100%;display:grid;place-items:center;padding:30px;overflow:auto}.boot>div{width:min(720px,100%)}
 @media(prefers-reduced-motion:reduce){*{animation-duration:3s!important;transition:none!important}}
+
+/* Live sound and fixing single words */
+.livebar { flex: 1; height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; }
+.livebar i { display: block; height: 100%; background: var(--wave); }
+.words { display: inline; line-height: 1.8; }
+.words button { font: inherit; color: inherit; background: none; border: 0; border-radius: 4px; padding: 1px 2px; margin: 0 -2px; cursor: pointer; touch-action: none; user-select: none; }
+.words button:hover { background: var(--line); }
+.words button.on { background: #e3a857; color: #1c1408; }
+.fixbox { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; padding: 10px; border-radius: 6px; background: var(--bg); }
+.fixbox .help { flex-basis: 100%; }

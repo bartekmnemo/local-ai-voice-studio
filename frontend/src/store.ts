@@ -87,7 +87,14 @@ function onJob(raw: Job) {
   set({ jobs: i < 0 ? [j, ...state.jobs] : state.jobs.map(x => x.id === j.id ? j : x) });
   if (!LIVE.includes(j.status)) { jobWaiters.get(j.id)?.(j); jobWaiters.delete(j.id); }
 }
-export async function submit(type: string, payload: Dict, extra: Dict = {}): Promise<Job> { const j = await api<Job>("/jobs", { type, payload, ...extra }); onJob(j); return j; }
+/** Lets the player follow backend events without the store having to know about it. */
+const listeners: Record<string, ((d: any) => void)[]> = {};
+export const onEvent = (type: string, f: (d: any) => void) => { (listeners[type] ??= []).push(f); };
+/** Starts a job the user is waiting for, so its recording may play by itself. Extra clips and queued work stay silent. */
+export async function submit(type: string, payload: Dict, extra: Dict = {}): Promise<Job> {
+  const own = !extra.batch && type !== "reference", live = own && type === "tts" && state.boot?.settings.autoplay !== false;
+  const j = await api<Job>("/jobs", { type, payload: live ? { ...payload, live } : payload, ...extra }); if (own) listeners.started?.forEach(f => f(j)); onJob(j); return j;
+}
 export const gens = async (ids: string[]): Promise<Gen[]> => ids.length ? (await api("/generations?ids=" + ids.join(","))).items.sort((a: Gen, b: Gen) => ids.indexOf(a.id) - ids.indexOf(b.id)) : [];
 
 let retry = 300;
@@ -97,6 +104,7 @@ export function connect() {
   ws.onclose = () => { set({ online: false }); setTimeout(connect, retry); retry = Math.min(retry * 2, 5000); };
   ws.onmessage = e => {
     const { type, data } = JSON.parse(e.data);
+    listeners[type]?.forEach(f => f(data));
     if (type === "job") onJob(data);
     else if (type === "engine") set({ engine: data });
     else if (type === "stats") set({ stats: data });
@@ -117,7 +125,7 @@ export function useJobDone(id: string | null, f: (j: Job) => void) {
   useEffect(() => { if (j && !LIVE.includes(j.status) && seen.current !== j.id) { seen.current = j.id; cb.current(j); } }, [j]);
 }
 
-declare global { interface Window { studio?: { language?: string; setLanguage?(l: string): Promise<void>; pickFolder(title: string, start?: string): Promise<string | null>; pickFile(title: string, ext: string[]): Promise<string | null>; reveal(path: string): Promise<void>; openExternal(url: string): Promise<void>; update?: { state(): Promise<Update>; check(auto: boolean): Promise<Update>; download(): Promise<Update>; cancel(): Promise<Update>; install(): Promise<Update>; onChange(f: (u: Update) => void): void } } } }
+declare global { interface Window { studio?: { language?: string; setLanguage?(l: string): Promise<void>; pickFolder(title: string, start?: string): Promise<string | null>; pickFile(title: string, ext: string[]): Promise<string | null>; reveal(path: string): Promise<void>; openExternal(url: string): Promise<void>; attention?(): void; update?: { state(): Promise<Update>; check(auto: boolean): Promise<Update>; download(): Promise<Update>; cancel(): Promise<Update>; install(): Promise<Update>; onChange(f: (u: Update) => void): void } } } }
 
 // ---- Speech draft, shared by Start, Text to speech and Emotions ----
 export interface Draft { kind: Kind; voice_id: string | null; speaker: string; language: string; text: string; instruct: string; params: Record<string, Dict>; seed: number | null; candidates: number; limit: number | null; gap_ms: number; crossfade_ms: number; continuity: boolean; all_refs: boolean; ref_id: string | null; raw: boolean; skip_lexicon: boolean; project_id: string | null }

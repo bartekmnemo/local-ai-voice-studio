@@ -8,6 +8,7 @@ const os = require("node:os");
 const path = require("node:path");
 const createUpdater = require("./updater");
 const { tr, current, remember, system } = require("./lang");
+const { complete } = require("./complete");
 
 const NAME = app.getName(); // productName in package.json
 const arg = n => { const a = process.argv.find(x => x === `--${n}` || x.startsWith(`--${n}=`)); return a ? a.split("=").slice(1).join("=") || true : null; };
@@ -68,7 +69,18 @@ function startBackend() {
     });
   });
 }
+/** After an update the last files may still be on their way, so the first start waits for them. */
+async function filesReady() {
+  let files; try { files = require("./manifest.json"); } catch { return; } // only packaged builds have the list
+  const bad = await complete(process.resourcesPath, files, { onWait: f => {
+    log("WARNING", `waiting for program files, first missing: ${f}`);
+    const show = () => win?.webContents.executeJavaScript(`document.querySelector("span").textContent = ${JSON.stringify(tr("Finishing the update. This takes up to a minute…"))}`).catch(() => { });
+    if (win?.webContents.isLoading()) win.webContents.once("did-finish-load", show); else show();
+  } });
+  if (bad) throw new Error("Some program files are missing. Install the app again.");
+}
 async function connect() {
+  if (app.isPackaged) await filesReady();
   const { port, token } = await startBackend();
   origin = `http://127.0.0.1:${port}`; log("INFO", `backend ready on port ${port}`);
   if (win && !win.isDestroyed()) await win.loadURL(`${origin}/auth?t=${token}`);
@@ -149,6 +161,7 @@ const updater = createUpdater({
 const trusted = e => origin && e.senderFrame && e.senderFrame.origin === origin;
 const handle = (name, f) => ipcMain.handle(name, (e, ...a) => { if (!trusted(e)) throw new Error("Not allowed"); return f(...a); });
 handle("language", l => remember(l));
+handle("attention", () => { if (win && !win.isFocused()) { win.flashFrame(true); win.once("focus", () => win.flashFrame(false)); } });
 handle("pickFolder", async (title, start) => { const o = { title: String(title), properties: ["openDirectory", "createDirectory"] }; if (start && fs.existsSync(start)) o.defaultPath = start; const r = await dialog.showOpenDialog(win, o); return r.canceled ? null : r.filePaths[0]; });
 handle("pickFile", async (title, ext) => { const r = await dialog.showOpenDialog(win, { title: String(title), properties: ["openFile"], filters: ext?.length ? [{ name: ext.map(x => x.toUpperCase()).join(", "), extensions: ext.map(String) }] : [] }); return r.canceled ? null : r.filePaths[0]; });
 handle("reveal", async p => { const f = path.normalize(String(p)); if (!path.isAbsolute(f) || !fs.existsSync(f)) return; if (fs.statSync(f).isDirectory()) await shell.openPath(f); else shell.showItemInFolder(f); });

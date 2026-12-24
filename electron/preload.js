@@ -6,6 +6,7 @@ contextBridge.exposeInMainWorld("studio", {
   pickFolder: (title, start) => ipcRenderer.invoke("pickFolder", title, start),
   pickFile: (title, ext) => ipcRenderer.invoke("pickFile", title, ext),
   reveal: path => ipcRenderer.invoke("reveal", path),
+  attention: () => ipcRenderer.invoke("attention"),
   openExternal: url => ipcRenderer.invoke("openExternal", url),
   update: {
     state: () => ipcRenderer.invoke("update:state"),

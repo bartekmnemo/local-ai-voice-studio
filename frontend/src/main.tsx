@@ -1,5 +1,5 @@
 import { T } from "./i18n";
-import { StrictMode, useEffect, useState, type ComponentType } from "react";
+import { Component, StrictMode, useEffect, useState, type ComponentType, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { Activity, AudioLines, Boxes, ChevronRight, Clock, Drama, FolderKanban, House, LibraryBig, ListOrdered, MessagesSquare, Mic2, PanelLeft, Scissors, Settings, Wand2, type LucideIcon } from "lucide-react";
 import { api, attempt, bytes, changeLang, connect, flush, get, go, LIVE, load, persist, set, use, usePersisted } from "./store";
@@ -39,12 +39,18 @@ function Status() {
     {live.length > 0 && <button type="button" onClick={() => go("models")}>{T("Downloading")} <b>{live[0].label}</b>{live[0].total ? pct(live[0].done / live[0].total) : ""}{live.length > 1 && T(", {0} more", live.length - 1)}</button>}<span className="grow" /><UpdateStatus />
     {st && <>{g ? <><span title={g.name}>{T("GPU")} <b>{g.util ?? "–"}%</b></span><span>{T("VRAM")} <b>{T("{0} / {1} GB", (g.used_mb / 1024).toFixed(1), (g.total_mb / 1024).toFixed(0))}</b></span></> : <span>{T("No NVIDIA GPU")}</span>}<span>{T("RAM")} <b>{T("{0} / {1} GB", (st.ram.used / 2 ** 30).toFixed(1), (st.ram.total / 2 ** 30).toFixed(0))}</b></span></>}</footer>;
 }
+/** A fault on one page must never leave an empty window. The menu keeps working, and everything is saved on the backend. */
+class Safe extends Component<{ children: ReactNode }, { error: string | null }> {
+  state = { error: null as string | null };
+  static getDerivedStateFromError(e: unknown) { return { error: e instanceof Error ? e.message : String(e) }; }
+  render() { return this.state.error === null ? this.props.children : <div className="page"><Note tone="bad">{T("This page ran into a problem. Your recordings and voices are safe.")}</Note><p className="dim sm mono sel">{this.state.error}</p><div><Btn pri onClick={() => this.setState({ error: null })}>{T("Open the page again")}</Btn></div></div>; }
+}
 function Shell() {
   const page = use(s => s.page), online = use(s => s.online), modal = use(s => s.modal), Page = page === "builder" ? Builder : LIST.find(p => p[0] === page)?.[3] ?? Dashboard;
   useEffect(() => { const f = (e: KeyboardEvent) => { const t = e.target as HTMLElement, typing = /INPUT|TEXTAREA|SELECT/.test(t.tagName) && (t as HTMLInputElement).type !== "range" && (t as HTMLInputElement).type !== "checkbox"; if (document.querySelector("dialog[open]")) return;
     if (e.ctrlKey && !e.altKey && !e.shiftKey && /^[1-9]$/.test(e.key)) { e.preventDefault(); go(LIST[+e.key - 1][0]); } else if (typing) return; else if (e.key === " " && !/BUTTON|SUMMARY|A/.test(t.tagName) && player.get().track) { e.preventDefault(); player.playPause(); } else if (e.key === "?") set({ modal: "keys" }); };
     addEventListener("keydown", f); return () => removeEventListener("keydown", f); }, []);
-  return <div className="app"><Nav /><main className="main" key={page}>{!online && <div style={{ padding: "10px 22px 0" }}><Note tone="warn">{T("The studio backend is not connected. Trying again. Your work is saved.")}</Note></div>}<Page /></main><Transport /><Status />{modal === "keys" && <Modal title={T("Keyboard shortcuts")} onClose={() => set({ modal: null })}><KeyTable /></Modal>}{modal === "update" && <UpdateDialog />}</div>;
+  return <div className="app"><Nav /><main className="main" key={page}>{!online && <div style={{ padding: "10px 22px 0" }}><Note tone="warn">{T("The studio backend is not connected. Trying again. Your work is saved.")}</Note></div>}<Safe><Page /></Safe></main><Transport /><Status />{modal === "keys" && <Modal title={T("Keyboard shortcuts")} onClose={() => set({ modal: null })}><KeyTable /></Modal>}{modal === "update" && <UpdateDialog />}</div>;
 }
 const SetupSteps = ({ at }: { at: number }) => <ol className="row wrap" style={{ margin: 0, padding: 0, listStyle: "none", gap: 20 }}>{[T("Choose a folder"), T("Add the speech models")].map((s, i) => <li key={s} className={"row" + (i === at ? "" : " dim")} aria-current={i === at ? "step" : undefined}><span className={"stepn" + (i < at ? " done" : "")} style={{ margin: 0 }}>{i + 1}</span>{s}</li>)}</ol>;
 /** Switches between the two languages on the setup screens. */

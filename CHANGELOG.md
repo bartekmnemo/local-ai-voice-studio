@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.3.0
+
+- A new recording plays by itself. With Drama 3 you hear the beginning while the rest is still being made (about a second after you click, once the model is loaded). You can turn this off in Settings.
+- Nothing plays over another recording or while you work in a different program. The app then tells you that the recording is ready.
+- Fix a single word: click it, type what it should say, and only that place is spoken again. The rest of the recording keeps its exact sound, and every earlier take stays available.
+- If you open the app while an update is still being installed, it waits for the update to finish instead of showing an error.
+
 ## 1.2.0
 
 - The app is in English and Polish. It follows the Windows language, and you can change it in Settings.

@@ -78,6 +78,7 @@ class Engine:
         layers = int(s.get("cpu_expert_layers", -1))
         if layers < 0:
             layers = auto_cpu_layers(model, gpu["total_mb"] if gpu else None)
+            layers += bool(layers)  # live sound needs 430 MB more, and one layer on the processor gives it back
         if reduced:
             layers = min(40, layers + 8)
         return {"moe_cpu_expert_layers": layers,
@@ -103,7 +104,7 @@ class Engine:
                 self.port = s.getsockname()[1]
             cfg = {"host": "127.0.0.1", "port": self.port, "backend": backend, "threads": max(4, min(12, (system.psutil.cpu_count(logical=False) or 8))),
                    "lazy_load": True, "max_loaded_models": 1, "ui": False,
-                   "models": [{"id": "active", "family": family, "path": model["path"], "task": "tts", "mode": "offline", "session_options": options}]}
+                   "models": [{"id": "active", "family": family, "path": model["path"], "task": "tts", "mode": "streaming" if engine == "drama3" else "offline", "session_options": options}]}
             self.cfg_file = self.work_dir() / f"engine-{secrets.token_hex(4)}.json"
             self.cfg_file.write_text(json.dumps(cfg, ensure_ascii=False), "utf-8")
             self._set(status="loading", model=model["detail"].get("name"), kind=kind, progress=None, options=options, backend=backend)
@@ -212,11 +213,38 @@ class Engine:
             raise EngineError(msg, "oom" if OOM.search(msg + "\n".join(list(self.tail)[-15:])) else "engine")
         return data
 
-    def synthesize(self, request: dict[str, Any], timeout: float = 1800) -> tuple[bytes, dict[str, Any]]:
+    def _live(self, request: dict[str, Any], on_audio: Callable[[bytes], None], timeout: float) -> dict[str, Any] | None:
+        """Hands over sound while it is still being made. None when this engine build cannot do that."""
+        con = http.client.HTTPConnection("127.0.0.1", self.port, timeout=timeout)
+        try:
+            con.request("POST", "/v1/tasks/stream", json.dumps({"model": "active", "stream_format": "sse", "request": request}, ensure_ascii=False).encode("utf-8"),
+                        {"Content-Type": "application/json"})
+            r = con.getresponse()
+            if r.status != 200 or "event-stream" not in (r.getheader("Content-Type") or ""):
+                return None
+            for line in r:
+                if not line.startswith(b"data: {"):
+                    continue
+                d = json.loads(line[6:])
+                if d.get("type") == "error":
+                    msg = (d.get("error") or {}).get("message") or "The engine reported an error."
+                    raise EngineError(msg, "oom" if OOM.search(msg + "\n".join(list(self.tail)[-15:])) else "engine")
+                if d.get("type") == "task.stream.done":
+                    return d.get("result") or {}
+                if (d.get("event") or {}).get("audio"):
+                    if self.state["status"] != "ready":
+                        self._set(status="ready", progress=1.0)
+                    on_audio(base64.b64decode(d["event"]["audio"]))
+            raise http.client.HTTPException("The live sound ended early.")
+        finally:
+            con.close()
+
+    def synthesize(self, request: dict[str, Any], timeout: float = 1800, on_audio: Callable[[bytes], None] | None = None) -> tuple[bytes, dict[str, Any]]:
         self._check_cancel()
         self.busy = True
         try:
-            data = self._http("POST", "/v1/tasks/run", {"model": "active", "request": request}, timeout)
+            data = self._live(request, on_audio, timeout) if on_audio else None
+            data = data or self._http("POST", "/v1/tasks/run", {"model": "active", "request": request}, timeout)
         except (OSError, http.client.HTTPException) as e:
             self._check_cancel()
             alive = self.proc is not None and self.proc.poll() is None

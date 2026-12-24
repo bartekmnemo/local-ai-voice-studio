@@ -3,6 +3,8 @@
 const { app } = require("electron"), fs = require("node:fs"), path = require("node:path");
 const PL = {
   "Starting…": "Uruchamiam…",
+  "Finishing the update. This takes up to a minute…": "Kończę aktualizację. Potrwa to do minuty…",
+  "Some program files are missing. Install the app again.": "Brakuje części plików programu. Zainstaluj aplikację ponownie.",
   "The studio could not start": "Studio nie mogło się uruchomić",
   "Your voices and recordings are not affected.": "Twoje głosy i nagrania są bezpieczne.",
   "Try again": "Spróbuj ponownie", "Show log": "Pokaż dziennik", "Close": "Zamknij", "Keep working": "Pracuj dalej",

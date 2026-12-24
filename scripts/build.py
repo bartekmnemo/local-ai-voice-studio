@@ -75,8 +75,17 @@ shutil.rmtree(site / "bin", ignore_errors=True)
 run(str(OUT / "python.exe"), "-I", "-m", "compileall", "-q", "-j", "0", "--invalidation-mode", "unchecked-hash", str(OUT / "Lib"))
 run(str(OUT / "python.exe"), "-I", "-c", "import lavs.api, pip, soundfile, numpy; print('bundled Python works:', __import__('sys').version.split()[0])")
 
+# The app compares its files with this list at every start, so it never runs with half of an update.
+parts = {"python": OUT, "frontend": HERE / "frontend" / "dist"}
+sizes = {f"{k}/{f.relative_to(d).as_posix()}": f.stat().st_size for k, d in parts.items() for f in sorted(d.rglob("*")) if f.is_file()}
+(HERE / "electron" / "manifest.json").write_text(json.dumps(sizes), "utf-8")
+
 os.environ["CSC_IDENTITY_AUTO_DISCOVERY"] = "false"
 run("npx", "electron-builder", "--win", *(["--dir"] if o.dir else []), "--publish", "never", *publish, cwd=HERE / "electron")
+packed = DIST / "win-unpacked" / "resources"
+if wrong := [f for f, n in sizes.items() if not (packed / f).is_file() or (packed / f).stat().st_size != n]:
+    raise SystemExit(f"Do not publish this build: {len(wrong)} files differ from the start-up list, for example {wrong[:3]}")
+print(f"start-up list matches the package: {len(sizes)} files")
 if not m:
     print("\nNOTE: no repository is set, so this build cannot find updates. Run again with --repo OWNER/NAME.")
 elif not o.dir:
