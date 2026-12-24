@@ -12,7 +12,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parents[1]
 OUT = HERE / "github"
-SOURCE = [".gitignore", ".gitattributes", "README.md", "CHANGELOG.md", "THIRD_PARTY.md", "LICENSE", "scripts/*.py", "backend/requirements.txt", "backend/lavs/**/*.py", "backend/tests/**/*.py",
+SOURCE = [".gitignore", ".gitattributes", "README.md", "CHANGELOG.md", "THIRD_PARTY.md", "LICENSE", "docs/*.md", "docs/img/*.png", "scripts/*.py", "backend/requirements.txt", "backend/lavs/**/*.py", "backend/tests/**/*.py",
           "frontend/package.json", "frontend/package-lock.json", "frontend/index.html", "frontend/tsconfig*.json", "frontend/vite.config.ts", "frontend/src/**/*", "frontend/public/**/*",
           "electron/package.json", "electron/package-lock.json", "electron/main.js", "electron/preload.js", "electron/updater.js", "electron/lang.js", "electron/complete.js", "electron/splash.html", "electron/icon.ico"]
 

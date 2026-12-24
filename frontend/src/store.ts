@@ -73,7 +73,7 @@ export const load = {
   boot: async () => {
     const boot = await api<Boot>("/bootstrap"), saved = boot.settings?.["ui.lang"], lang = pick(boot.configured && saved ? saved : chosen); setLang(lang);
     const words = (d: Record<string, string>) => Object.fromEntries(Object.entries(d).map(([k, v]) => [k, Tb(v)])), cap = localize(boot.capabilities), cat = localize(boot.catalog);
-    set({ lang, boot: { ...boot, problem: Tb(boot.problem), capabilities: { ...cap, classes: words(cap.classes), notes: words(cap.notes) }, catalog: { ...cat, languages: words(cat.languages) }, export: localize(boot.export) }, page: boot.settings["ui.page"] ?? "dashboard" }); if (boot.configured) { if (!saved && chosen !== "auto") persist("lang", chosen); await Promise.all([load.voices(), load.jobs(), load.models(), load.projects()]); }
+    set({ lang, boot: { ...boot, problem: Tb(boot.problem), capabilities: { ...cap, classes: words(cap.classes), notes: words(cap.notes) }, catalog: { ...cat, languages: words(cat.languages) }, export: localize(boot.export) }, page: boot.settings["ui.page"] === "emotion" ? "tts" : boot.settings["ui.page"] ?? "dashboard" }); if (boot.configured) { if (!saved && chosen !== "auto") persist("lang", chosen); await Promise.all([load.voices(), load.jobs(), load.models(), load.projects()]); }
   },
   voices: async () => set({ voices: await api("/voices") }),
   jobs: async () => { const j = await api("/jobs"); set({ jobs: j.jobs.map(plain), paused: j.paused, stopAfter: j.stop_after }); },

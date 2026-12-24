@@ -118,6 +118,13 @@ class Downloads:
         if id_ in self.flags:
             raise Stop(self.flags[id_])
 
+    def _wait(self, id_: str) -> None:
+        """One file at a time: side by side, a fast server starves the slow ones until they time out."""
+        while any(d["status"] in ("queued", "downloading", "verifying") for d in list(self.items.values())[:list(self.items).index(id_)]):
+            self._check(id_)
+            time.sleep(0.2)
+        self._check(id_)
+
     def _discard(self, item: dict[str, Any]) -> None:
         # Only this component's own partial files: other downloads may share the folder.
         for name in item["names"]:
@@ -125,6 +132,7 @@ class Downloads:
 
     def _run(self, id_: str, comp: dict[str, Any], files: list[dict[str, Any]], folder: Path) -> None:
         try:
+            self._wait(id_)
             base = 0
             for f in files:
                 self._fetch(id_, f, folder, base)

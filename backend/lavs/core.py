@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 APP_NAME = "Local AI Voice Studio"
-APP_VERSION = "1.5.0"
+APP_VERSION = "2.0.0"
 CATEGORIES = ("runtime", "models", "cache", "voices", "projects", "exports", "backups", "logs")
 CATEGORY_LABELS = {
     "runtime": "Engines and runtime", "models": "AI model weights", "cache": "Inference and download cache",
@@ -64,21 +64,26 @@ class Config:
         return Path(self.data["root"])
 
     def default_root(self) -> Path:
-        """Recommend the fixed drive with the most free space."""
+        """An earlier library on this computer, or the fixed drive with the most free space."""
         import psutil
+        name = "Local AI Voice Studio Data"
         best, free = None, -1
         for part in psutil.disk_partitions(all=False):
             if "fixed" not in part.opts:
                 continue
             try:
+                if (Path(part.mountpoint) / name / "studio.db").is_file():
+                    return Path(part.mountpoint) / name
                 usage = psutil.disk_usage(part.mountpoint)
             except OSError:
                 continue
             if usage.free > free:
                 best, free = part.mountpoint, usage.free
+        if (Path.home() / name / "studio.db").is_file():
+            return Path.home() / name
         home_drive = Path.home().drive + "\\"
         base = Path.home() if best in (None, home_drive) else Path(best)
-        return base / "Local AI Voice Studio Data"
+        return base / name
 
     def dir(self, category: str) -> Path:
         if category not in CATEGORIES:

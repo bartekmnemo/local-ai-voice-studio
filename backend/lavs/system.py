@@ -289,7 +289,8 @@ def inspect_engine(exe: Path) -> dict[str, Any]:
         m = re.search(r"audio\.cpp\s+([\d.]+)", r.stdout)
         if not m:
             return {"component": "engine", "path": str(exe), "status": "failed",
-                    "detail": {**detail, "message": (r.stderr or r.stdout or f"exit code {r.returncode}")[-400:]}}
+                    "detail": {**detail, "message": "A file that the speech engine needs is missing. Set it up again, or check whether an antivirus removed the file." if r.returncode & 0xFFFFFFFF == 0xC0000135
+                               else (r.stderr or r.stdout or f"exit code {r.returncode}")[-400:]}}
         detail["version"] = m.group(1)
         devs = run([str(exe), "--list-devices", "--json"], timeout=40, cwd=str(d))
         found = json.loads(devs.stdout[devs.stdout.index("{"):])["devices"] if "{" in devs.stdout else []

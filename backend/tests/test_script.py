@@ -207,7 +207,8 @@ def test_lines_are_fitted_to_their_time(client):
     save(client, doc)
     assert finish(client, start(client))["status"] == "completed"
     (a, la), (b, lb) = fitted(client, 0), fitted(client, 1)
-    assert la == pytest.approx(0.85, abs=0.002) and a["params"]["fit"]["over"] == 0 and a["params"]["fit"]["ratio"] == pytest.approx(1.18, abs=0.02)
+    # FFmpeg ends up to 4 ms early (measured on 300 clips), but a line is never longer than its time.
+    assert 0.844 < la <= 0.8501 and a["params"]["fit"]["over"] == 0 and a["params"]["fit"]["ratio"] == pytest.approx(1.18, abs=0.02)
     assert lb == pytest.approx(1.0, abs=0.01) and b["params"]["fit"]["ratio"] == 1  # short enough, so the pace stays
     said = [x[1]["text"] for x in client.calls if x[0] == "run"]
     assert said[0] == "Line number 0." and said[1].startswith("[speaking quickly]") and len(said) == 4

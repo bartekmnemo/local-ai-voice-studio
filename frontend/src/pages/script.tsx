@@ -75,7 +75,7 @@ function Import({ onDone, action, name: given }: { onDone: (p: Parsed, name: str
   }
   return <div className="col" onDragOver={e => { e.preventDefault(); setOver(true); }} onDragLeave={() => setOver(false)} onDrop={e => { e.preventDefault(); setOver(false); const f = e.dataTransfer.files[0]; if (f) read(f, f.name); }}><input ref={input} hidden type="file" accept=".txt,.md,.docx,.xlsx,.csv,.tsv,.srt,.vtt" onChange={e => { const f = e.target.files?.[0]; if (f) read(f, f.name); e.target.value = ""; }} />
     <div className="row wrap between"><div><h2>{T("Your script")}</h2><p className="mu">{T("Paste the text, or drop a Word, Excel, CSV, text or subtitle (SRT) file here.")}</p></div><Btn disabled={busy} onClick={() => input.current?.click()}><Upload size={14} />{T("Choose a file")}</Btn></div>
-    <textarea aria-label={T("Your script")} rows={11} style={over ? { borderColor: "var(--ac)" } : undefined} value={text} onChange={e => setText(e.target.value)} placeholder={T("ANNA: Good morning.\nMAREK (whispering): Quiet, or they will hear us.\nANNA: Who?")} />
+    <textarea aria-label={T("Your script")} rows={14} style={{ "--rows": 14, ...(over && { borderColor: "var(--ac)" }) } as React.CSSProperties} value={text} onChange={e => setText(e.target.value)} placeholder={T("ANNA: Good morning.\nMAREK (whispering): Quiet, or they will hear us.\nANNA: Who?")} />
     <div className="row between wrap"><p className="help grow">{T("Write “Name: text”. A word in round brackets, such as (whispering), tells the voice how to say it.")}</p><Btn pri disabled={busy || !text.trim()} onClick={() => read(new Blob([text]), ".txt")}>{busy ? T("Reading the script…") : T("Continue")}</Btn></div></div>;
 }
 

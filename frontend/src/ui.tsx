@@ -14,8 +14,8 @@ export function Field({ label, help, children, style }: { label: ReactNode; help
 }
 export const Text = ({ label, value, onChange, help, ...p }: { label: ReactNode; value: string; onChange: (v: string) => void; help?: ReactNode; placeholder?: string; autoFocus?: boolean; maxLength?: number }) =>
   <Field label={label} help={help}>{id => <input id={id} type="text" value={value} onChange={e => onChange(e.target.value)} {...p} />}</Field>;
-export const Area = ({ label, value, onChange, help, rows = 3, ...p }: { label: ReactNode; value: string; onChange: (v: string) => void; help?: ReactNode; rows?: number; placeholder?: string }) =>
-  <Field label={label} help={help}>{id => <textarea id={id} rows={rows} value={value} onChange={e => onChange(e.target.value)} {...p} />}</Field>;
+export const Area = ({ label, value, onChange, help, rows = 4, ...p }: { label: ReactNode; value: string; onChange: (v: string) => void; help?: ReactNode; rows?: number; placeholder?: string }) =>
+  <Field label={label} help={help}>{id => <textarea id={id} rows={rows} style={{ "--rows": rows } as CSSProperties} value={value} onChange={e => onChange(e.target.value)} {...p} />}</Field>;
 export const Select = ({ label, value, onChange, options, help, disabled }: { label: ReactNode; value: string; onChange: (v: string) => void; options: [string, string][] | Record<string, string>; help?: ReactNode; disabled?: boolean }) =>
   <Field label={label} help={help}>{id => <select id={id} value={value} disabled={disabled} onChange={e => onChange(e.target.value)}>{(Array.isArray(options) ? options : Object.entries(options)).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select>}</Field>;
 export const Check = ({ label, checked, onChange, help, disabled }: { label: ReactNode; checked: boolean; onChange: (v: boolean) => void; help?: ReactNode; disabled?: boolean }) =>

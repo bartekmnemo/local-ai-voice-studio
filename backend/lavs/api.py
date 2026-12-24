@@ -28,7 +28,7 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Red
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
-from . import audio, book, caps, catalog, montage, script, subtitles, system, textproc
+from . import audio, book, caps, catalog, montage, script, subtitles, system, textproc, transfer
 from .core import APP_NAME, APP_VERSION, CATEGORIES, CATEGORY_LABELS, Config, Store, log, new_id, now
 from .downloads import UA, resolve_files, safe_extract
 from .engine import EngineError
@@ -95,9 +95,10 @@ def fail(msg: str, code: int = 400) -> HTTPException:
 
 
 def inside(path: str) -> Path:
-    """Only files in the studio's own folders are served."""
+    """Only files in the studio's own folders and in the folders of its projects are served."""
     p = Path(path).resolve()
-    if not any(p.is_relative_to(S.cfg.dir(c).resolve()) for c in CATEGORIES if c not in ("models", "runtime")):
+    if not any(p.is_relative_to(S.cfg.dir(c).resolve()) for c in CATEGORIES if c not in ("models", "runtime")) and not (
+            S.studio and any(p.is_relative_to(Path(r["folder"]).resolve()) for r in S.studio.db.all("SELECT folder FROM projects"))):
         raise fail("That file is outside the studio folders.", 403)
     if not p.is_file():
         raise fail("The audio file is missing. It may have been moved or deleted.", 404)
@@ -119,7 +120,7 @@ def open_studio() -> None:
             try:
                 S.studio = Studio(S.cfg)
             except sqlite3.DatabaseError as e:
-                S.problem = f"The library database is damaged ({e}). Rename {S.cfg.root / 'studio.db'}, start again, and restore a backup in Troubleshooting."
+                S.problem = f"The library database is damaged ({e}). Rename {S.cfg.root / 'studio.db'}, start again, and restore a backup in Settings."
             except (OSError, RuntimeError) as e:
                 S.problem = str(e)
 
@@ -204,7 +205,7 @@ def create(token: str, frontend: Path | None) -> FastAPI:
         open_studio()  # a reconnected drive or a closed second copy is picked up on "Try again"
         lost = S.cfg.configured and S.studio is None
         return {"version": APP_VERSION, "configured": S.studio is not None, "root": str(S.cfg.root) if S.cfg.configured else None, "root_missing": lost and not S.problem, "problem": S.problem,
-                "default_root": str(S.cfg.default_root()), "settings": S.studio.settings() if S.studio else DEFAULT_SETTINGS, "capabilities": caps.registry(),
+                "default_root": str(root := S.cfg.default_root()), "found_library": (root / "studio.db").is_file(), "settings": S.studio.settings() if S.studio else DEFAULT_SETTINGS, "capabilities": caps.registry(),
                 "catalog": {"kinds": catalog.KINDS, "languages": catalog.QWEN_LANGUAGES, "speakers": catalog.PRESET_SPEAKERS, "qwen_params": catalog.QWEN_PARAMS,
                             "drama_params": catalog.DRAMA_PARAMS, "session_params": catalog.SESSION_PARAMS, "unavailable": catalog.UNAVAILABLE},
                 "export": {"formats": audio.FORMATS, "presets": audio.PRESETS}}
@@ -243,8 +244,13 @@ def create(token: str, frontend: Path | None) -> FastAPI:
         s = studio()
         comps = [{**c, "size": catalog.size_of(c), "files": [f["name"] for f in c["files"]],
                   "default_folder": str(s.cfg.dir("models" if c["group"] in ("model", "stt-model") else "runtime") / c["folder"])} for c in catalog.COMPONENTS]
-        inst = s.installs()
-        return {"components": comps, "installs": inst, "active": {k: (s.active(k) or {}).get("id") for k in ("engine", "ffmpeg", "whisper", *catalog.KINDS)},
+        inst, active = s.installs(), {k: (s.active(k) or {}).get("id") for k in ("engine", "ffmpeg", "whisper", *catalog.KINDS)}
+        if not active["engine"]:  # the recommended engine depends on the graphics card
+            nvidia = bool(system.gpus())
+            for c in comps:
+                if c["group"] == "engine":
+                    c["recommended"] = (c["id"] == "engine-cuda") == nvidia
+        return {"components": comps, "installs": inst, "active": active,
                 "stt_ready": bool(s.stt()["runtime"]), "scan_folders": s.setting("scan_folders"), "scanning": s.scanning, "downloads": s.downloads.list()}
 
     @app.get("/api/environments")
@@ -361,6 +367,7 @@ def create(token: str, frontend: Path | None) -> FastAPI:
             raise fail("That drive does not exist.")
         return {"component": c["id"], "label": c["label"], "repo": c["repo"], "license": c["license"], "folder": str(folder), "total": total, "approximate": bool(c.get("approx_size")),
                 "disk_needed": int(total * (2.4 if any(f.get("unzip") for f in files) else 1.02)), "free": shutil.disk_usage(anchor).free,
+                "present": sum(p.stat().st_size for f in files for p in (folder / f["name"], folder / (f["name"] + ".part")) if p.is_file()),
                 "files": [{"name": f["name"], "size": f["size"], "url": f["url"], "sha256": f.get("sha256")} for f in files], "pip": c.get("pip")}
 
     @app.post("/api/downloads")
@@ -684,7 +691,7 @@ def create(token: str, frontend: Path | None) -> FastAPI:
             studio().tts_plan(p)
         if t == "script":
             studio().script_lines(str(p.get("script_id")))
-        title = b.get("title") or re.sub(r"\s+", " ", str(p.get("text") or p.get("description") or t))[:90]
+        title = b.get("title") or re.sub(r"\s+", " ", str(p.get("text") or p.get("description") or p.get("name") or t))[:90]
         return studio().enqueue(t, p, title, batch)
 
     @app.post("/api/jobs")
@@ -1398,6 +1405,86 @@ def create(token: str, frontend: Path | None) -> FastAPI:
             finally:
                 open_studio()
         return {"ok": True, "safety_backup": str(safety)}
+
+    # ---- moving to another computer ----
+    moving: dict[str, Any] = {"status": "none"}
+
+    def move_job(kind: str, f: Any) -> dict[str, Any]:
+        """Runs one transfer in the background. The page asks for its progress."""
+        if moving["status"] == "working":
+            raise fail("The app is already saving or loading a file for moving.", 409)
+        stop = threading.Event()
+        moving.clear()
+        moving.update(status="working", kind=kind, done=0, total=0, result=None, error=None, stop=stop)
+
+        def work() -> None:
+            system.awake(True)
+            try:
+                r = f(lambda done, total: moving.update(done=done, total=total), stop)
+                moving.update(result=r, status="done")
+            except transfer.Stopped:
+                moving.update(status="cancelled")
+            except (transfer.TransferError, OSError) as e:
+                log.warning("transfer failed: %s", e)
+                moving.update(status="failed", error=str(e))
+            except Exception as e:
+                log.exception("transfer failed")
+                moving.update(status="failed", error=str(e) or type(e).__name__)
+            finally:
+                system.awake(False)
+        threading.Thread(target=work, daemon=True, name="transfer").start()
+        return transfer_state()
+
+    @app.get("/api/transfer")
+    def transfer_state() -> Any:
+        return {k: v for k, v in moving.items() if k != "stop"}
+
+    @app.delete("/api/transfer")
+    def transfer_stop() -> Any:
+        if moving["status"] == "working":
+            moving["stop"].set()
+        return {"ok": True}
+
+    @app.get("/api/transfer/size")
+    def transfer_size() -> Any:
+        c = studio().cfg
+        return transfer.sizes(studio().db, c.dir("voices"), c.dir("projects"), c.dir("cache"))
+
+    @app.post("/api/transfer/save")
+    def transfer_save(b: dict = Body({})) -> Any:
+        s = studio()
+        folder = Path(b.get("folder") or s.cfg.dir("exports"))
+        if not folder.is_absolute():
+            raise fail("Choose a full folder path.")
+        target = audio.unique(folder / f"Voice Studio {time.strftime('%Y-%m-%d')}.zip")
+        return move_job("save", lambda tick, stop: transfer.save(s.db, s.cfg.dir("voices"), s.cfg.dir("projects"), s.cfg.dir("cache"), target, bool(b.get("recordings", True)), tick, stop))
+
+    def transfer_file(b: dict) -> Path:
+        p = Path(str(b.get("path") or "").strip().strip('"'))
+        if not p.is_absolute():
+            raise fail("Choose the file that you saved on the other computer.")
+        return p
+
+    @app.post("/api/transfer/peek")
+    def transfer_peek(b: dict = Body(...)) -> Any:
+        s = studio()
+        with tempfile.TemporaryDirectory(dir=s.cfg.dir("cache")) as tmp:
+            return transfer.peek(transfer_file(b), s.db, Path(tmp))
+
+    @app.post("/api/transfer/load")
+    def transfer_load(b: dict = Body(...)) -> Any:
+        s, p = studio(), transfer_file(b)
+        if s.current:
+            raise fail("Wait until the running job has finished.")
+
+        def run(tick: Any, stop: threading.Event) -> Any:
+            safety = str(make_backup(s, "before moving")) if any(transfer.counts(s.db).values()) else None
+            with tempfile.TemporaryDirectory(dir=s.cfg.dir("cache")) as tmp:
+                r = transfer.load(p, s.db, s.cfg.dir("voices"), s.cfg.dir("projects"), Path(tmp), tick, stop)
+            for x in ("voices", "projects"):
+                bus.emit(x, None)
+            return {**r, "safety_backup": safety}
+        return move_job("load", run)
 
     @app.post("/api/updates/check")
     def updates() -> Any:

@@ -36,6 +36,8 @@ def interface() -> dict[str, str]:
         t, name = f.read_text("utf-8"), f.relative_to(SRC).as_posix()
         for m in re.finditer(rf"\bT\({STR}", t):
             out.setdefault(text(m[1]), name)
+            if re.fullmatch("[a-z]{3,}", text(m[1])):  # a word on its own, which SAME would skip
+                traits.setdefault(text(m[1]), name)
         for m in re.finditer(rf"\bN\((?:[^\"]*?), {STR}, {STR}", t):
             out.setdefault(text(m[1]), name)
             out.setdefault(text(m[2]), name)

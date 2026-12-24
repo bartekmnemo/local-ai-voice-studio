@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.0.0
+
+- Simpler screens: the menu is grouped into Voices, Record and My work. Emotions and sounds are now a tab in Text to speech, backups are in Settings, and technical details are folded away.
+- Larger text fields that grow with what you write. The traits of a new voice are always in view, next to its description.
+- One button downloads and installs everything a new computer needs, about 6.5 GB. The app picks the speech engine that fits your graphics card, downloads one file after another, and continues where it stopped.
+- Move to another computer: save voices, recordings, books, scripts and projects to one file and load it there. Loading never deletes anything, and the version changed last is kept.
+- A short guide in English and Polish, with pictures. Open it from the Start page or Settings.
+- Start, Text to speech and Dialogue open with your newest voice and a model that is installed.
+- After reinstalling, the app finds your earlier library and suggests it.
+- Fixed: recordings of a project kept in its own folder could not be played.
+- Fixed: clearer messages when the speech engine cannot start, and an update notice that was partly in English in the Polish version.
+
 ## 1.5.0
 
 - Audiobooks: load a whole book from an EPUB, Word or text file. The app finds the chapters, and you choose a narrator.

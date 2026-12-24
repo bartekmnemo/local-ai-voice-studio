@@ -2,12 +2,16 @@
 
 A Windows desktop app that designs, clones and performs voices on your own computer. It works offline once a speech engine and at least one model are installed.
 
+**New here?** Read the [short guide](docs/guide.en.md) or the [Polish version](docs/guide.pl.md).
+
+![Text to speech](docs/img/speech.en.png)
+
 ## Install
 
 1. Download `Local-AI-Voice-Studio-Setup-<version>.exe` from the Releases page, run it and choose a folder. No administrator rights are needed.
 2. The installer is not code-signed, so Windows SmartScreen may show a warning. Choose **More info**, then **Run anyway**, if you trust its source.
 3. Start the app and choose a data folder. Voices, recordings, models and settings are kept there.
-4. Choose **Find models automatically**, or **Choose a models folder** if they are somewhere else. Add only what is missing. Each download shows its source, size, licence and folder, and starts only after you click.
+4. Press **Download and install all**. It gets the speech engine, FFmpeg and the two Qwen3-TTS models, about 6.5 GB, and shows every size, source and licence first. If you already have models, choose **Find models automatically** or **Choose a models folder** instead. Drama 3 can be added later under **Choose the parts yourself** or on the **Models** page.
 
 The app is in English and Polish. It follows the Windows language, and you can change it on the first screen or in **Settings**. This does not limit which language your voices speak.
 
@@ -40,7 +44,7 @@ You need Windows 10 or 11, 64-bit. An NVIDIA GPU is strongly recommended.
 
 **Fixing one word** needs no speech recognition. The same voice says the words before and after the spot, these two helpers are matched to the recording by sound, and the new word is joined where both versions sound alike. The code is in `backend/lavs/splice.py`.
 
-Every tag on the Emotions page is marked as an official native tag, an official instruction, processing done by this app, experimental, or unsupported.
+Every tag on the **Emotions and sounds** tab is marked as an official native tag, an official instruction, processing done by this app, experimental, or unsupported.
 
 ## Design decisions
 
@@ -57,11 +61,13 @@ Every tag on the Emotions page is marked as an official native tag, an official 
 
 ## Updates
 
-When a new version is published, **Update available** appears in the status bar. Nothing is downloaded or installed until you click. The file is checked against its published SHA-512 checksum, your library is backed up, and the app restarts by itself. Your data folder is not touched. Version 1.0.0 has no updater, so install the first newer version over it by hand.
+When a new version is published, a button appears at the top of the window. Nothing is downloaded or installed until you click. The file is checked against its published SHA-512 checksum, your library is backed up, and the app restarts by itself. Your data folder is not touched. Version 1.0.0 has no updater, so install the first newer version over it by hand.
 
 ## Data and removal
 
 `%APPDATA%\Local AI Voice Studio` holds only the location of your data folder and window settings. Everything else is in the data folder you chose. Single folders can be moved to other drives in **Models > Storage**. Uninstalling the app leaves all of this in place.
+
+**Settings > Move to another computer** saves voices, recordings, books, scripts and projects to one file and adds them on the other computer. Nothing there is deleted, and if something exists on both computers, the version changed last is kept. Speech models are not in the file.
 
 ## Command-line options
 
@@ -76,7 +82,7 @@ uv venv backend\.venv --python 3.12
 uv pip install --python backend\.venv\Scripts\python.exe -r backend\requirements.txt pytest httpx
 cd backend; .venv\Scripts\python -m pytest; cd ..
 backend\.venv\Scripts\python scripts\dev.py      # backend and interface in a browser
-backend\.venv\Scripts\python scripts\build.py --version 1.5.0    # installer in dist\
+backend\.venv\Scripts\python scripts\build.py --version 2.0.0    # installer in dist\
 ```
 
 To start the desktop window without building it, first run `node node_modules\electron\install.js` once in `electron/`, then `npm start`.
