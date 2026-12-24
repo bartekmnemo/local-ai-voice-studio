@@ -292,9 +292,9 @@ def test_editor_and_export_endpoints(client):
     v = make_voice(client)
     j = finish(client, client.post("/api/jobs", json={"type": "tts", "payload": {"kind": "drama3", "voice_id": v["id"], "text": "Edit me."}}).json())
     g = client.get("/api/generations").json()["items"][0]
-    r = client.post("/api/edit/render", json={"source": g["file"], "ops": [{"op": "trim", "start": 0, "end": 0.5}]}).json()
-    assert abs(r["duration"] - 0.5) < 0.01
-    e = client.post("/api/edit/save", json={"source": g["file"], "generation_id": g["id"], "ops": [{"op": "gain", "db": -3}]}).json()
+    r = client.post("/api/montage/open", json={"origin": {"kind": "gen", "id": g["id"]}}).json()
+    assert not r["saved"] and len(r["doc"]["clips"]) == 1
+    e = client.post("/api/montage/mix", json={"id": r["id"], "doc": r["doc"], "keep": True, "name": "Voice A"}).json()
     assert e["kind"] == "edit" and Path(g["file"]).exists()
     f = client.post("/api/export", json={"generation_ids": [g["id"], e["id"]], "options": {"format": "opus", "channels": 1, "template": "{voice}-{seed}-{index}"}}).json()["files"]
     assert len(f) == 2 and f[0]["codec"] == "opus" and Path(f[0]["file"]).name.startswith("Voice A-")

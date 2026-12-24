@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.5.0
+
+- Audiobooks: load a whole book from an EPUB, Word or text file. The app finds the chapters, and you choose a narrator.
+- Record a book bit by bit: the next 15 minutes, a chapter, or everything. The app remembers where you stopped, shows how much is left, and keeps the computer awake while it works.
+- Characters can have voices of their own. The app separates the dialogue and guesses who speaks, and you can correct it or give any selected words another voice.
+- Save the book as one M4B file with chapters and a cover, or as MP3 or WAV files, one for each chapter.
+- A new audio editor with a timeline: cut, move, copy and blend clips on several tracks, add music from your disk, and undo any step.
+- 14 effects, such as noise reduction, room echo, telephone and a different pace, for a whole clip or only a marked part.
+- Make all clips equally loud, shorten long pauses, or cut quiet ends with one click.
+- The timeline opens from a book chapter, a script, a dialogue or any recording. A passage that you record again later replaces the old one in your edit.
+
 ## 1.4.0
 
 - Full script: paste a script or open a Word, Excel, CSV or text file, choose a voice for each character, and record all lines in one go. Every line is its own recording that you can hear, change and record again.

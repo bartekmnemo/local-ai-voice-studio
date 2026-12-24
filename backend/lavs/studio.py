@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import functools
 import io
 import json
 import math
@@ -18,7 +19,7 @@ from typing import Any, Callable
 import numpy as np
 import soundfile as sf
 
-from . import audio, catalog, splice, system, textproc
+from . import audio, book, catalog, montage, splice, system, textproc
 from .core import APP_VERSION, CATEGORIES, Config, FolderLock, Store, log, new_id, now, setup_logging
 from .downloads import Downloads
 from .engine import Cancelled, Engine, EngineError, drama_request, qwen_request
@@ -303,6 +304,7 @@ class Studio:
                     self.engine.stop()
                 continue
             self._job_event(j["id"])
+            system.awake(True)
             try:
                 result = getattr(self, f"_do_{j['type']}")(j["id"], j["payload"])
                 self.set_job(j["id"], status="completed", stage="", progress=1.0, result=result, finished=now())
@@ -310,7 +312,7 @@ class Studio:
                 self.db.update("jobs", j["id"], {"status": "pending", "stage": "", "position": (self.db.one("SELECT MAX(position) p FROM jobs") or {})["p"] + 1})
                 self._job_event(j["id"])
             except Cancelled:
-                if self.closing:
+                if self.closing and not j["payload"].get("book"):  # a book remembers its place and goes on when the user asks
                     self.db.update("jobs", j["id"], {"status": "pending", "stage": "", "progress": None})
                 else:
                     self.set_job(j["id"], status="cancelled", stage="", finished=now())
@@ -320,6 +322,7 @@ class Studio:
                 msg = "This item no longer exists." if isinstance(e, KeyError) else str(e) or type(e).__name__
                 self.set_job(j["id"], status="failed", stage="", error=msg, error_kind=kind, finished=now())
             finally:
+                system.awake(False)
                 self.current = None
                 if self.stop_after:
                     self.stop_after = False
@@ -717,15 +720,19 @@ class Studio:
 
     # ---- scripts ----
     def script_lines(self, script_id: str) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-        """The saved script, with the voice and mood of the character filled in for every line."""
-        d = self.db.one("SELECT * FROM documents WHERE id=? AND kind='scenario'", (script_id,))
+        """The saved script or book, with the voice and mood of the character filled in for every line."""
+        d = self.db.one("SELECT * FROM documents WHERE id=? AND kind IN ('scenario','book')", (script_id,))
         if not d:
             raise EngineError("This script no longer exists.", "input")
         doc = {**d["data"], "project_id": d["project_id"]}
         cast = {c["name"].lower(): c for c in doc.get("cast") or []}
-        out = []
-        for x in doc.get("lines") or []:
+        out, lines, reader = [], doc.get("lines") or [], {}
+        if d["kind"] == "book":  # the narrator reads for every character without a voice of its own
+            part = {c["id"]: i for i, c in enumerate(doc.get("chapters") or []) if not c.get("skip")}
+            lines, reader = [{**x, "part": part[x["ch"]]} for x in lines if x.get("ch") in part], cast.get("") or {}
+        for x in lines:
             c = cast.get(x["who"].lower()) or {}
+            c = c if c.get("voice_id") else reader
             out.append({**x, "fit": line_fit(doc, x), "voice_id": c.get("voice_id"), "ref_id": None if x.get("ref_id") == "-" else x.get("ref_id") or c.get("ref_id")})  # "-" is the normal mood
         return doc, out
 
@@ -743,11 +750,15 @@ class Studio:
     def _do_script(self, job: str, p: dict[str, Any]) -> dict[str, Any]:
         """Records the lines of a script one after another. Every line is saved at once, so a stopped job loses nothing.
 
-        `lines` limits the job to some lines. `again` records them even if they are ready."""
-        sid, only, before = p["script_id"], p.get("lines"), self.job(job)["result"] or {}
+        `lines` limits the job to some lines, `chapters` to parts of a book, and `seconds` to about that much new sound. `again` records them even if they are ready."""
+        sid, only, parts, before = p["script_id"], None if p.get("lines") is None else set(p["lines"]), p.get("chapters"), self.job(job)["result"] or {}
+        limit, unit, said = float(p.get("seconds") or 0), "Passage" if p.get("book") else "Line", 0.0
         failed: dict[str, str] = {e["line"]: e["error"] for e in before.get("errors", [])}
         made: list[str] = list(before.get("generations", []))
-        while True:
+        for g in made if limit else ():
+            said += (self.db.one("SELECT duration FROM generations WHERE id=?", (g,)) or {"duration": 0})["duration"]
+        speaks = functools.lru_cache(None)(lambda text: bool(textproc.spoken(text)))  # a book asks thousands of times
+        while not limit or said < limit:
             doc, lines = self.script_lines(sid)  # read again every time, so edits made meanwhile count
             newest, every = self._script_done(sid)
 
@@ -759,25 +770,31 @@ class Studio:
                     g = self._chosen(x, newest, every) or g
                 return bool(p.get("again") or g["voice_id"] == x["voice_id"] and g["params"].get("ref_id") == x["ref_id"]
                             and x["text"] in (g["params"].get("text"), g["clean_text"]))
-            wanted = [x for x in lines if x["voice_id"] and textproc.spoken(x["text"]) and (only is None or x["id"] in only)]
+            wanted = [x for x in lines if x["voice_id"] and speaks(x["text"]) and (only is None or x["id"] in only) and (parts is None or x.get("ch") in parts)]
             todo = [x for x in wanted if x["id"] not in failed and not ready(x)]
             if not todo:
                 break
             if len(wanted) > 1 and self.db.one("SELECT 1 one FROM jobs WHERE status='pending' AND batch=0 AND (type!='script' OR json_array_length(payload,'$.lines')=1) LIMIT 1"):
                 self.set_job(job, result={"errors": [{"line": k, "error": e} for k, e in failed.items()], "generations": made})
                 raise Later
-            kinds = {}
+            kinds, by_voice = {}, {}
             for x in todo:
-                try:
-                    kinds[x["id"]] = self.line_kind(x["voice_id"], doc.get("kind") or "drama3")
-                except (EngineError, KeyError) as e:
-                    failed[x["id"]] = str(e) if isinstance(e, EngineError) else "This voice no longer exists."
+                if (v := x["voice_id"]) not in by_voice:
+                    try:
+                        by_voice[v] = self.line_kind(v, doc.get("kind") or "drama3"), ""
+                    except (EngineError, KeyError) as e:
+                        by_voice[v] = None, str(e) if isinstance(e, EngineError) else "This voice no longer exists."
+                kind, error = by_voice[v]
+                if kind:
+                    kinds[x["id"]] = kind
+                else:
+                    failed[x["id"]] = error
             todo = [x for x in todo if x["id"] in kinds]
             if not todo:
                 continue
-            # One model at a time: lines for the loaded one come first.
+            # One model at a time: lines for the loaded one come first. A book is recorded chapter by chapter.
             loaded = self.engine.state.get("kind")
-            x = min(todo, key=lambda y: (kinds[y["id"]] != loaded, kinds[y["id"]]))
+            x = min(todo, key=lambda y: (y.get("part", 0), kinds[y["id"]] != loaded, kinds[y["id"]]))
             kind, v = kinds[x["id"]], self.voice(x["voice_id"])
             q = {"kind": kind, "voice_id": x["voice_id"], "speaker": v["preset_speaker"], "ref_id": x["ref_id"], "text": x["text"], "language": doc.get("language") or "auto", "continuity": True,
                  "params": {**(v["params"] if catalog.KINDS[kind]["engine"] == catalog.KINDS.get(v["engine"] or kind, {}).get("engine") else {}), **((doc.get("params") or {}).get(catalog.KINDS[kind]["engine"]) or {})},
@@ -789,10 +806,11 @@ class Studio:
                 refs = None if kind == "qwen_custom" else self.conditioning(x["voice_id"], ref_id=x["ref_id"])
                 self._request(kind, "check", q, 0, refs)
                 model = self._load(job, kind, q)
-                step = {"stage": f"Line {done + 1} of {len(wanted)}", "progress": done / len(wanted)}
+                step = {"stage": f"{unit} {done + 1} of {len(wanted)}", "progress": min(1.0, said / limit) if limit else done / len(wanted)}
                 self.set_job(job, result=state)
                 g = self._say(job, q, plan, refs, model, v["name"], self._seed({"seed": doc.get("seed")}), sid, stage=lambda _: step, joining=lambda: step, live=bool(p.get("live")) and not x["fit"], out="line")
                 made.append(g["id"])
+                said += g["duration"]
             except (EngineError, textproc.TextError, audio.AudioError, FileNotFoundError) as e:
                 if getattr(e, "kind", "input") not in ("input", "engine"):
                     self.set_job(job, result=state)
@@ -804,6 +822,82 @@ class Studio:
         if failed and not made and len(failed) == len(wanted) == 1:
             raise EngineError(next(iter(failed.values())), "input")
         return {"generations": made, "errors": [{"line": k, "error": e} for k, e in failed.items()]}
+
+    def book_parts(self, book_id: str, chapters: list[str]) -> list[dict[str, Any]]:
+        """Finished recordings of the chosen chapters in reading order, with the silence before each of them."""
+        doc, lines = self.script_lines(book_id)
+        newest, every = self._script_done(book_id)
+        files = {r["id"]: r for r in self.db.all("SELECT id,file,duration FROM generations WHERE group_id=? AND kind='line'", (book_id,))}
+        out = []
+        for c in doc.get("chapters") or []:
+            if c["id"] not in chapters:
+                continue
+            row: list[dict[str, Any]] = []
+            last = None
+            for x in (x for x in lines if x["ch"] == c["id"]):
+                g = self._chosen(x, newest, every)
+                if g and x["voice_id"] and os.path.exists(files[g["id"]]["file"]):
+                    row.append({"file": files[g["id"]]["file"], "dur": files[g["id"]]["duration"], "pause_before": book.silence(x, last, float(doc.get("gap_ms") or 0)), "g": g["id"], "line": x["id"], "who": x["who"], "text": textproc.spoken(x["text"])})
+                    last = x
+            if row:
+                out.append({"id": c["id"], "title": c.get("title") or "", "files": row})
+        return out
+
+    # ---- timeline editor ----
+    def timeline_parts(self, origin: dict[str, Any]) -> list[dict[str, Any]]:
+        """Recordings that a book chapter or a script consists of now, in order."""
+        if origin["kind"] == "book":
+            found = self.book_parts(origin["id"], [origin["chapter"]])
+            return [{**f, "pause": f["pause_before"] / 1000} for f in found[0]["files"]] if found else []
+        doc, lines = self.script_lines(origin["id"])
+        newest, every = self._script_done(origin["id"])
+        files = {r["id"]: r for r in self.db.all("SELECT id,file,duration FROM generations WHERE group_id=? AND kind='line'", (origin["id"],))}
+        out = []
+        for x in lines:
+            g = self._chosen(x, newest, every)
+            if g and x["voice_id"] and os.path.exists(files[g["id"]]["file"]):
+                out.append({"file": files[g["id"]]["file"], "dur": files[g["id"]]["duration"], "at": x.get("start"), "pause": float(doc.get("gap_ms") or 0) / 1000 if out else 0, "g": g["id"], "line": x["id"], "who": x["who"], "text": textproc.spoken(x["text"])})
+        return out
+
+    def timeline(self, id_: str, origin: dict[str, Any] | None = None) -> tuple[dict[str, Any], dict[str, int], bool]:
+        """A saved timeline, or a new one laid out from its recordings. Returns the timeline, what changed since it was saved, and whether it was saved before."""
+        row = self.db.one("SELECT * FROM documents WHERE id=? AND kind='montage'", (id_,))
+        doc = {**row["data"], "name": row["name"]} if row else {}
+        origin = doc.get("origin") or origin
+        changes = {"changed": 0, "added": 0, "removed": 0}
+        if origin and origin["kind"] in ("book", "script"):
+            try:
+                parts = self.timeline_parts(origin)
+            except EngineError:
+                if not row:
+                    raise
+                parts = None  # the book was deleted, but the edit is still here
+            if row and parts:
+                changes = montage.sync(doc, parts, follow=all(p.get("at") is None for p in parts))
+            elif not row:
+                if not parts:
+                    raise EngineError("Record something first, then edit it here.", "input")
+                doc = {**montage.lay(parts, origin.get("name") or ""), "origin": origin}
+        elif origin and not row:
+            g = self.db.one("SELECT * FROM generations WHERE id=?", (origin["id"],))
+            if not g:
+                raise EngineError("This recording no longer exists.", "input")
+            said = [s for s in g["segments"] if s.get("text") and s.get("end", 0) > s.get("start", 0)] if g["kind"] == "dialogue" else []
+            whole = {"file": g["file"], "dur": g["duration"], "who": g["voice_name"], "text": g["clean_text"], "g": g["id"], "at": 0}
+            doc = {**montage.lay([{**whole, "a": s["start"], "dur": s["end"] - s["start"], "at": s["start"], "who": s.get("voice_name") or "", "text": s.get("clean") or s["text"]} for s in said] if len(said) > 1 else [whole],
+                                 g["voice_name"] or g["clean_text"][:60]), "origin": origin}
+        elif not row:
+            raise EngineError("This edit no longer exists.", "input")
+        for c in doc["clips"]:  # fixing a word gives a recording a new file
+            if c.get("g") and not c.get("line") and not os.path.exists(c["src"]):
+                g = self.db.one("SELECT file FROM generations WHERE id=?", (c["g"],))
+                c["src"] = g["file"] if g else c["src"]
+        return doc, changes, bool(row)
+
+    def edited_chapters(self, book_id: str) -> dict[str, str]:
+        """Chapters with an edit on the timeline, and its id."""
+        start = f"m-{book_id}-"
+        return {r["id"][len(start):]: r["id"] for r in self.db.all("SELECT id FROM documents WHERE kind='montage' AND substr(id,1,?)=?", (len(start), start))}
 
     def line_kind(self, voice_id: str, wish: str) -> str:
         """The chosen model, or the one that fits when this voice cannot use it."""

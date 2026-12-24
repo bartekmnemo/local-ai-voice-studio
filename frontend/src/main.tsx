@@ -1,16 +1,18 @@
 import { T } from "./i18n";
 import { Component, StrictMode, useEffect, useState, type ComponentType, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { Activity, AudioLines, Boxes, ChevronRight, Clock, Drama, FolderKanban, House, LibraryBig, ListOrdered, MessagesSquare, Mic2, PanelLeft, Scissors, ScrollText, Settings, Wand2, type LucideIcon } from "lucide-react";
+import { Activity, AudioLines, BookOpen, Boxes, ChevronRight, Clock, Drama, FolderKanban, House, LibraryBig, ListOrdered, MessagesSquare, Mic2, PanelLeft, Scissors, ScrollText, Settings, Wand2, type LucideIcon } from "lucide-react";
 import { api, attempt, bytes, changeLang, connect, flush, get, go, LIVE, load, persist, set, use, usePersisted } from "./store";
 import type { Dict } from "./types";
 import { Transport } from "./components";
 import { player } from "./player";
 import { Btn, Modal, Note, PathField, Toasts } from "./ui";
 import { Builder, Clone, Dashboard, Design, Emotion, Tts } from "./pages/create";
-import { Dialogue, Editor, Library } from "./pages/edit";
+import { Dialogue, Library } from "./pages/edit";
+import { Editor } from "./pages/timeline";
 import { Batch, History, Projects, STATUS } from "./pages/manage";
 import { Script } from "./pages/script";
+import { Book } from "./pages/book";
 import { Abilities, Diagnostics, Downloads, KeyTable, ModelsPage, ScanButtons, SettingsPage, Slots } from "./pages/system";
 import { AutoCheck, UpdateDialog, UpdateStatus, useUpdates } from "./update";
 import "./style.css";
@@ -18,7 +20,7 @@ import "./style.css";
 type Page = [string, string, LucideIcon, ComponentType];
 const MENU: { title: string; fold?: boolean; pages: Page[] }[] = [
   { title: "", pages: [["dashboard", "Start", House, Dashboard]] },
-  { title: "Create", pages: [["design", "Create a voice", Wand2, Design], ["clone", "Clone a recording", Mic2, Clone], ["tts", "Text to speech", AudioLines, Tts], ["emotion", "Emotions", Drama, Emotion], ["dialogue", "Dialogue", MessagesSquare, Dialogue], ["script", "Full script", ScrollText, Script]] },
+  { title: "Create", pages: [["design", "Create a voice", Wand2, Design], ["clone", "Clone a recording", Mic2, Clone], ["tts", "Text to speech", AudioLines, Tts], ["emotion", "Emotions", Drama, Emotion], ["dialogue", "Dialogue", MessagesSquare, Dialogue], ["script", "Full script", ScrollText, Script], ["book", "Audiobook", BookOpen, Book]] },
   { title: "My work", pages: [["library", "My voices", LibraryBig, Library], ["history", "Recordings", Clock, History], ["projects", "Projects", FolderKanban, Projects]] },
   { title: "More tools", fold: true, pages: [["editor", "Audio editor", Scissors, Editor], ["batch", "Queue", ListOrdered, Batch], ["diagnostics", "Troubleshooting", Activity, Diagnostics]] },
   { title: "", pages: [["models", "Models", Boxes, ModelsPage], ["settings", "Settings", Settings, SettingsPage]] }];
@@ -85,6 +87,6 @@ let started = false;
 window.addEventListener("pagehide", () => { flush(); });
 // Used by the desktop window when it closes.
 (window as Dict).__flush = flush;
-(window as Dict).__busy = () => { const s = get(), job = s.jobs.some(j => LIVE.includes(j.status) && j.status !== "pending"), dl = s.downloads.some(d => ["queued", "downloading", "verifying", "installing"].includes(d.status)); return [job && T("The running job goes back to the queue and starts again next time."), dl && T("The download stops here. Start it again later and it continues from the same place.")].filter(Boolean).join("\n") || null; };
+(window as Dict).__busy = () => { const s = get(), job = s.jobs.find(j => LIVE.includes(j.status) && j.status !== "pending"), dl = s.downloads.some(d => ["queued", "downloading", "verifying", "installing"].includes(d.status)); return [job && (job.payload.book ? T("The recording of the book stops here. Everything recorded so far is kept, and you can continue from this place.") : T("The running job goes back to the queue and starts again next time.")), dl && T("The download stops here. Start it again later and it continues from the same place.")].filter(Boolean).join("\n") || null; };
 for (const n of ["dragover", "drop"]) window.addEventListener(n, e => e.preventDefault());
 createRoot(document.getElementById("root")!).render(<StrictMode><App /></StrictMode>);

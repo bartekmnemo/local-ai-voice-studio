@@ -22,12 +22,13 @@ from http.cookies import SimpleCookie
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 from fastapi import Body, FastAPI, File, Form, HTTPException, Query, UploadFile, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
-from . import audio, caps, catalog, script, subtitles, system, textproc
+from . import audio, book, caps, catalog, montage, script, subtitles, system, textproc
 from .core import APP_NAME, APP_VERSION, CATEGORIES, CATEGORY_LABELS, Config, Store, log, new_id, now
 from .downloads import UA, resolve_files, safe_extract
 from .engine import EngineError
@@ -991,29 +992,158 @@ def create(token: str, frontend: Path | None) -> FastAPI:
                 tmp.unlink(missing_ok=True)
         return {"folder": str(folder), "files": files, "count": len(work)}
 
-    # ---- editor ----
-    @app.post("/api/edit/render")
-    def edit_render(b: dict = Body(...)) -> Any:
-        s, src, ops = studio(), inside(b["source"]), b.get("ops") or []
-        for op in ops:
-            if op.get("op") == "insert":
-                op["file"] = str(inside(op["file"]))
-        out = audio.render(src, ops, s.cfg.dir("cache"))
-        return {"path": str(out), **audio.stats(*audio.load(out))}
+    # ---- books ----
+    @app.post("/api/book/parse")
+    async def parse_book(file: UploadFile = File(...)) -> Any:
+        """Reads a book for review. Nothing is saved or recorded yet."""
+        raw = await file.read(200_000_001)
+        if len(raw) > 200_000_000:
+            raise fail("This file is too large to read.")
+        return await run_in_threadpool(book.parse, raw, Path(file.filename or "").name)
 
-    @app.post("/api/edit/save")
-    def edit_save(b: dict = Body(...)) -> Any:
-        """Saves the edited sound as a new recording. The original stays as it was."""
-        s, src = studio(), inside(b["source"])
-        out = audio.render(src, b.get("ops") or [], s.cfg.dir("cache"))
-        base = s.db.one("SELECT * FROM generations WHERE id=?", (b.get("generation_id"),)) or {}
-        gid = new_id()
-        f = s.out_dir(base.get("project_id")) / f"edit-{gid}.wav"
-        data, sr = audio.load(out)
-        audio.save(f, data, sr, "PCM_24")
+    @app.post("/api/book/speech")
+    def book_speech(b: dict = Body(...)) -> Any:
+        """Separates what characters say from the narration. The page decides what to do with the result."""
+        return book.speech(b.get("lines") or [])
+
+    @app.post("/api/book/{id_}/cover")
+    async def book_cover(id_: str, file: UploadFile = File(...)) -> Any:
+        """Keeps a cover as a JPEG of a sensible size. Players expect that."""
+        if not re.fullmatch(r"[a-z0-9-]{4,40}", id_):
+            raise fail("Unknown document.")
+        raw = await file.read(30_000_001)
+        if len(raw) > 30_000_000:
+            raise fail("This picture is too large.")
+        target = studio().cfg.dir("projects") / "covers" / f"{id_}-{new_id()[:6]}.jpg"
+
+        def convert() -> None:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                audio.ff(["-i", "-", "-frames:v", "1", "-vf", "scale='min(1600,iw)':'min(1600,ih)':force_original_aspect_ratio=decrease,format=yuvj420p", "-q:v", "2", str(target)], raw, 60)
+            except audio.AudioError as e:
+                target.unlink(missing_ok=True)
+                raise fail("This picture could not be read. Use a JPG or PNG file.") from e
+        await run_in_threadpool(convert)
+        return {"path": str(target)}
+
+    saving: dict[str, dict[str, Any]] = {}
+
+    @app.post("/api/book/{id_}/export")
+    def export_book(id_: str, b: dict = Body(...)) -> Any:
+        """Starts saving a book. It takes minutes, so the page asks for the progress."""
+        s, o = studio(), b.get("options") or {}
+        if any(x["status"] == "saving" for x in saving.values()):
+            raise fail("A book is already being saved.", 409)
+        parts = s.book_parts(id_, b.get("chapters") or [])
+        if not parts:
+            raise fail("Nothing was selected for export.")
+        base = Path(b.get("folder") or s.cfg.dir("exports"))
+        if not base.is_absolute():
+            raise fail("Choose a full folder path.")
+        cover = inside(b["cover"]) if b.get("cover") else None
+        edited = s.edited_chapters(id_)
+        for c in parts:
+            if c["id"] in edited:
+                c["mix"] = lambda e=edited[c["id"]]: montage.mix(s.timeline(e)[0], s.cfg.dir("cache"))
+        run, stop = {"status": "saving", "done": 0, "total": len(parts), "files": [], "error": None}, threading.Event()
+        saving.clear()
+        saving[id_] = {**run, "stop": stop}
+
+        def work() -> None:
+            me = saving[id_]
+            system.awake(True)
+            try:
+                files = book.export(parts, base, str(b.get("name") or "Audiobook")[:120], o, b.get("meta") or {}, cover, lambda n: me.update(done=n), stop)
+                me.update(files=files, status="cancelled" if stop.is_set() and not files else "done")
+            except Exception as e:
+                log.exception("saving a book failed")
+                me.update(status="failed", error=str(e) or type(e).__name__)
+            finally:
+                system.awake(False)
+        threading.Thread(target=work, daemon=True, name="book-export").start()
+        return run
+
+    @app.get("/api/book/{id_}/export")
+    def export_state(id_: str) -> Any:
+        return {k: v for k, v in saving.get(id_, {"status": "none"}).items() if k != "stop"}
+
+    @app.delete("/api/book/{id_}/export")
+    def export_stop(id_: str) -> Any:
+        if id_ in saving:
+            saving[id_]["stop"].set()
+        return {"ok": True}
+
+    # ---- timeline ----
+    def clean(b: dict) -> dict:
+        """The timeline of a page. Only files of the studio can be on it."""
+        for c in b.get("clips") or []:
+            if Path(c["src"]).exists():
+                c["src"] = str(inside(c["src"]))
+            for op in c.get("ops") or []:
+                if op.get("op") == "insert":
+                    op["file"] = str(inside(op["file"]))
+        return b
+
+    @app.post("/api/montage/open")
+    def montage_open(b: dict = Body(...)) -> Any:
+        """Body: id of a saved edit, or origin (kind gen, script or book, id, chapter, name)."""
+        s, o = studio(), b.get("origin")
+        id_ = b.get("id") or "-".join(["m", o["id"], *([o["chapter"]] if o.get("chapter") else [])])
+        if not re.fullmatch(r"[a-z0-9-]{4,40}", id_):
+            raise fail("Unknown document.")
+        doc, changes, saved = s.timeline(id_, o)
+        for c, m in zip(doc["clips"], montage.prepare(doc["clips"], s.cfg.dir("cache"))):
+            c.pop("missing", None)
+            c.update(m)
+            if not m.get("missing"):
+                c["b"] = min(c["b"], m["dur"]) if c["a"] < m["dur"] - .005 else m["dur"]
+                c["a"] = min(c["a"], c["b"] - .001) if c["b"] > c["a"] else 0
+        return {"id": id_, "doc": doc, "changes": changes, "saved": saved}
+
+    @app.post("/api/montage/clips")
+    def montage_clips(b: dict = Body(...)) -> Any:
+        """Files for clips with their effects applied, in the same order."""
+        return montage.prepare(clean({"clips": b["clips"]})["clips"], studio().cfg.dir("cache"))
+
+    @app.post("/api/montage/level")
+    def montage_level(b: dict = Body(...)) -> Any:
+        with ThreadPoolExecutor(4) as pool:
+            return list(pool.map(lambda c: montage.level(inside(c["file"]), float(c["a"]), float(c["b"])), b["clips"]))
+
+    @app.post("/api/montage/mix")
+    def montage_mix(b: dict = Body(...)) -> Any:
+        """Joins the timeline, or the part from `start` to `end`, into one file. With `keep` it becomes a recording."""
+        s = studio()
+        doc = clean(b["doc"])
+        out = montage.mix(doc, s.cfg.dir("cache"), float(b.get("start") or 0), b.get("end"))
+        if not b.get("keep"):
+            return {"path": str(out)}
+        o = doc.get("origin") or {}
+        base = (s.db.one("SELECT * FROM generations WHERE id=?", (o["id"],)) if o.get("kind") == "gen" else None) or {}
+        gid, who = new_id(), {t["name"] for t in doc["tracks"] if t["name"]}
+        f = s.out_dir(b.get("project_id") or base.get("project_id")) / f"edit-{gid}.wav"
+        audio.ff(["-y", "-i", str(out), "-c:a", "pcm_s24le", "-rf64", "auto", str(f)], timeout=3600)
+        i = audio.ffprobe(f)
+        text = " ".join(c.get("text") or "" for c in sorted(doc["clips"], key=lambda c: c["at"]))[:20000]
         return s._insert_generation(id=gid, kind="edit", engine=base.get("engine") or "", model_id=base.get("model_id") or "", model_file=base.get("model_file") or "", voice_id=base.get("voice_id"),
-                                    voice_name=base.get("voice_name") or "", clean_text=base.get("clean_text") or b.get("name") or "", params={"source": str(src), "ops": b.get("ops") or [], "from": base.get("id")},
-                                    seed=base.get("seed"), file=str(f), duration=len(data) / sr, sample_rate=sr, project_id=base.get("project_id"))
+                                    voice_name=str(b.get("name") or "")[:120] or (next(iter(who)) if len(who) == 1 else ""), clean_text=text, params={"montage": b.get("id"), "from": base.get("id")},
+                                    seed=base.get("seed"), file=str(f), duration=i["duration"], sample_rate=i["sample_rate"], project_id=b.get("project_id") or base.get("project_id"))
+
+    @app.post("/api/montage/import")
+    def montage_import(b: dict = Body(...)) -> Any:
+        """Keeps a sound from the disk for the editor. The uploads folder is emptied from time to time."""
+        src = inside(b["upload"])
+        f = studio().cfg.dir("projects") / "editor" / f"{new_id()}.wav"
+        f.parent.mkdir(parents=True, exist_ok=True)
+        audio.ff(["-y", "-i", str(src), "-map", "0:a:0", "-ac", str(min(2, audio.ffprobe(src)["channels"])), "-c:a", "pcm_s24le", "-rf64", "auto", str(f)], timeout=3600)
+        src.unlink(missing_ok=True)
+        return montage.prepare([{"src": str(f)}], studio().cfg.dir("cache"))[0]
+
+    @app.get("/api/montage/piece")
+    def montage_piece(path: str, start: float = 0, seconds: float = 30) -> Response:
+        """Raw 16-bit sound for playing the timeline."""
+        x, sr = montage.piece(inside(path), start, min(60.0, seconds))
+        return Response((np.clip(x, -1, 1) * 32767).astype("<i2").tobytes(), media_type="application/octet-stream", headers={"X-Rate": str(sr), "X-Channels": str(x.shape[1] if x.ndim > 1 else 1)})
 
     # ---- projects and documents ----
     @app.get("/api/projects")
@@ -1077,8 +1207,10 @@ def create(token: str, frontend: Path | None) -> FastAPI:
     @app.put("/api/documents/{id_}")
     def put_document(id_: str, b: dict = Body(...)) -> Any:
         s = studio()
-        if not re.fullmatch(r"[a-z0-9-]{4,40}", id_) or b.get("kind") not in ("script", "dialogue", "edit", "scenario"):
+        if not re.fullmatch(r"[a-z0-9-]{4,40}", id_) or b.get("kind") not in ("script", "dialogue", "edit", "scenario", "book", "montage"):
             raise fail("Unknown document.")
+        if b["kind"] == "montage":
+            clean(b.get("data") or {})
         old = s.db.one("SELECT * FROM documents WHERE id=?", (id_,))
         row = {"id": id_, "project_id": b.get("project_id"), "kind": b["kind"], "name": str(b.get("name") or "Untitled")[:120], "data": b.get("data") or {}, "created": old["created"] if old else now(), "updated": now()}
         s.db.insert("documents", row, replace=True)
@@ -1094,7 +1226,16 @@ def create(token: str, frontend: Path | None) -> FastAPI:
         if recordings:
             for g in studio().db.all("SELECT id FROM generations WHERE group_id=? AND kind='line'", (id_,)):
                 delete_generation(g["id"])
+            for m in studio().edited_chapters(id_).values():
+                delete_document(m)
+        old = studio().db.one("SELECT data FROM documents WHERE id=? AND kind='montage'", (id_,))
         studio().db.run("DELETE FROM documents WHERE id=?", (id_,))
+        if old:  # sounds added from the disk belong to the edit, unless another edit uses them too
+            own = studio().cfg.dir("projects") / "editor"
+            used = {c.get("src") for d in studio().db.all("SELECT data FROM documents WHERE kind='montage'") for c in d["data"].get("clips") or []}
+            for f in {c.get("src") for c in old["data"].get("clips") or []} - used - {None}:
+                if Path(f).parent == own:
+                    Path(f).unlink(missing_ok=True)
         return {"ok": True}
 
     # ---- pronunciation ----

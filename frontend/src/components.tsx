@@ -112,14 +112,14 @@ export function highlight(t: string, tags = true): ReactNode[] {
   for (const m of t.matchAll(TOKEN)) { out.push(t.slice(i, m.index)); const c = m[1] ? "t-dir" : m[2] ? "t-pair" : m[3] ? "t-app" : "t-tok"; out.push(<span key={m.index} className={c + (!tags && !m[3] ? " t-off" : "")}>{m[0]}</span>); i = m.index! + m[0].length; }
   out.push(t.slice(i)); return out;
 }
-export interface EditorApi { insert(cap: Pick<Cap, "mode" | "insert">): void; replace(t: string): void; focus(): void; selection(): string }
+export interface EditorApi { insert(cap: Pick<Cap, "mode" | "insert">): void; replace(t: string): void; focus(): void; selection(): string; range(): [number, number] }
 export function ScriptEditor({ value, onChange, kind, raw, height, placeholder, api: apiRef, label = T("Script"), onRun, rows }: { value: string; onChange: (v: string) => void; kind: Kind; raw?: boolean; height?: number; placeholder?: string; api?: React.MutableRefObject<EditorApi | null>; label?: string; onRun?: () => void; rows?: number }) {
   const ta = useRef<HTMLTextAreaElement>(null), pre = useRef<HTMLPreElement>(null);
   // insertText keeps the browser's own undo history, so Ctrl+Z and Ctrl+Y cover tags too.
   const type = (t: string) => { if (!document.execCommand("insertText", false, t)) { const e = ta.current!; e.setRangeText(t, e.selectionStart, e.selectionEnd, "end"); onChange(e.value); } };
   useEffect(() => { if (apiRef) apiRef.current = {
     insert(c) { const e = ta.current!; e.focus(); const { selectionStart: s, selectionEnd: n } = e; if (c.mode === "pair") { const [a, z] = c.insert.split("|"), body = value.slice(s, n); type(a + body + z); if (!body) e.setSelectionRange(s + a.length, s + a.length); } else { const at = s; e.setSelectionRange(at, at); const before = at && !/\s/.test(value[at - 1]) ? " " : "", after = value[at] && /\s/.test(value[at]) ? "" : " "; type(before + c.insert + after); } },
-    replace(t) { const e = ta.current!; e.focus(); e.select(); type(t); }, focus() { ta.current?.focus(); }, selection: () => value.slice(ta.current?.selectionStart, ta.current?.selectionEnd) }; });
+    replace(t) { const e = ta.current!; e.focus(); e.select(); type(t); }, focus() { ta.current?.focus(); }, selection: () => value.slice(ta.current?.selectionStart, ta.current?.selectionEnd), range: () => [ta.current?.selectionStart ?? 0, ta.current?.selectionEnd ?? 0] }; });
   return <div className={"editor" + (raw ? " raw" : "")} style={{ "--h": (height ?? 190) + "px" } as CSSProperties}><pre ref={pre} aria-hidden>{raw ? value : highlight(value, kind === "drama3")}{"\n"}</pre>
     <textarea ref={ta} aria-label={label} value={value} rows={rows} spellCheck={!raw} placeholder={placeholder} onChange={e => onChange(e.target.value)} onScroll={e => { pre.current!.scrollTop = e.currentTarget.scrollTop; }} onKeyDown={e => { if (e.key === "Enter" && e.ctrlKey) { e.preventDefault(); onRun?.(); } }} /></div>;
 }

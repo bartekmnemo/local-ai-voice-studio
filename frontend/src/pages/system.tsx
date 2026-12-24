@@ -90,7 +90,7 @@ function Environments() {
 }
 
 // ---- Settings ----
-export const KEYS: [string, string][] = [["Ctrl+Enter", "Generate from the script field"], ["Space", "Play or pause, outside text fields"], ["Ctrl+1 to Ctrl+9", "Open the first nine pages"], ["Ctrl+Z / Ctrl+Y", "Undo and redo in scripts and in the audio editor"], ["Delete", "Delete the selection in the audio editor"], ["Escape", "Close a dialog or menu"], ["?", "Show this list"]];
+export const KEYS: [string, string][] = [["Ctrl+Enter", "Generate from the script field"], ["Space", "Play or pause, outside text fields"], ["Ctrl+1 to Ctrl+9", "Open the first nine pages"], ["Ctrl+Z / Ctrl+Y", "Undo and redo in scripts and in the audio editor"], ["Delete", "Delete the selection in the audio editor"], ["S", "Split a clip in the audio editor"], ["Ctrl+X / Ctrl+C / Ctrl+V", "Cut, copy and paste in the audio editor"], ["Ctrl+D", "Duplicate in the audio editor"], ["Left / Right", "Move the line in the audio editor, with Shift in small steps"], ["Comma / Full stop", "Previous and next clip in the audio editor"], ["Escape", "Close a dialog or menu"], ["?", "Show this list"]];
 export const KeyTable = () => <table><tbody>{KEYS.map(([k, l]) => <tr key={k}><td style={{ width: 170 }}><kbd>{T(k)}</kbd></td><td>{T(l)}</td></tr>)}</tbody></table>;
 export function SettingsPage() {
   const boot = use(s => s.boot)!, s = boot.settings, put = (b: Dict) => attempt(() => saveSettings(b)), [lex, setLex] = useState<LexEntry[]>([]), [rate, setRate] = useState(s.speaking_rate); useEffect(() => { api("/lexicon").then(setLex); }, []);

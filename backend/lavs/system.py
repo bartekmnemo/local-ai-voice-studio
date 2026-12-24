@@ -1,6 +1,7 @@
 """Hardware probing, process safety, and read-only detection of engines, models and environments."""
 from __future__ import annotations
 
+import contextlib
 import csv
 import ctypes
 import json
@@ -20,6 +21,12 @@ import psutil
 
 from .catalog import BY_FILE
 from .core import log
+
+
+def awake(on: bool) -> None:
+    """Keeps Windows from going to sleep while the calling thread works. The screen may still turn off."""
+    with contextlib.suppress(AttributeError, OSError):
+        ctypes.windll.kernel32.SetThreadExecutionState(0x80000001 if on else 0x80000000)
 
 NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
 

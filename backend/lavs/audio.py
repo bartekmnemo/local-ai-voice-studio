@@ -194,7 +194,7 @@ def place(parts: list[dict[str, Any]], gap_ms: float = 0) -> tuple[np.ndarray, i
 
 # ---- Non-destructive edit list ----
 OPS = ("trim", "delete", "silence", "insert", "fade_in", "fade_out", "gain", "normalize_peak", "normalize_lufs", "speed", "stretch", "pitch",
-       "highpass", "denoise", "resample", "channels", "trim_silence", "mute")
+       "highpass", "lowpass", "bass", "treble", "denoise", "deess", "compress", "phone", "echo", "reverb", "reverse", "resample", "channels", "trim_silence", "mute")
 
 
 def _num(op: dict[str, Any], key: str, lo: float, hi: float, default: float | None = None) -> float:
@@ -283,6 +283,44 @@ def apply_op(data: np.ndarray, sr: int, op: dict[str, Any]) -> tuple[np.ndarray,
         return pipe(data, sr, f"rubberband=pitch={r:.6f}" if Tools.rubberband else f"asetrate={int(sr * r)},aresample={sr},{_tempo(1 / r)}")
     if kind == "highpass":
         return pipe(data, sr, f"highpass=f={_num(op, 'hz', 10, 2000, 80):g}")
+    if kind == "lowpass":
+        return pipe(data, sr, f"lowpass=f={min(_num(op, 'hz', 200, 20000, 8000), sr * .49):g}")
+    if kind in ("bass", "treble"):
+        return pipe(data, sr, f"{kind}=g={_num(op, 'db', -20, 20):g}:f={120 if kind == 'bass' else min(4000, sr // 4)}")
+    if kind == "deess":
+        return pipe(data, sr, f"deesser=i={_num(op, 'amount', 0, 1, .5):g}")
+    if kind == "compress":
+        a = _num(op, "amount", 1, 10, 5)
+        return pipe(data, sr, f"acompressor=threshold={-12 - 2 * a:g}dB:ratio={2 + .4 * a:g}:attack=5:release=120:makeup={.9 * a:g}dB")
+    if kind == "phone":
+        return pipe(data, sr, "highpass=f=350,highpass=f=350,lowpass=f=3200,lowpass=f=3200,acompressor=threshold=-22dB:ratio=5:makeup=7dB")
+    if kind == "reverse":
+        return data[::-1].copy(), sr
+    if kind == "echo":
+        gap, mix = _num(op, "seconds", .03, 2, .3), _num(op, "amount", .05, .9, .4)
+        times = max(1, min(12, math.ceil(math.log(.02) / math.log(mix))))  # until it can no longer be heard
+        k = round(gap * sr)
+        out = np.zeros((n + k * times, data.shape[1]), np.float32)
+        for i in range(times + 1):
+            out[k * i:k * i + n] += data * mix ** i
+        return out, sr
+    if kind == "reverb":
+        size, mix = _num(op, "seconds", .2, 6, 1.2), _num(op, "amount", .05, 1, .3)
+        k = round(size * sr)
+        t = np.arange(k) / sr
+        room = np.random.default_rng(7).standard_normal((k, data.shape[1])) * (np.exp(-6.9 * t / size) * np.minimum(1, t / .012))[:, None]
+        room = pipe(room.astype(np.float32), sr, f"highpass=f=180,lowpass=f={min(5500, sr // 2 - 200)}")[0][:k]
+        room /= np.sqrt((room ** 2).sum(axis=0, keepdims=True)) + 1e-9
+        out = np.zeros((n + k, data.shape[1]), np.float32)
+        out[:n] = data * (1 - mix * .4)
+        step = max(k, 1 << 18)  # block by block, because a long recording would need gigabytes at once
+        size2 = 1 << (step + k).bit_length()
+        shape = np.fft.rfft(room, size2, axis=0)
+        for at in range(0, n, step):
+            x = data[at:at + step]
+            wet = np.fft.irfft(np.fft.rfft(x, size2, axis=0) * shape, size2, axis=0)[:len(x) + k]
+            out[at:at + len(wet)] += (wet * mix).astype(np.float32)[:len(out) - at]
+        return out, sr
     if kind == "denoise":
         return pipe(data, sr, f"afftdn=nr={_num(op, 'db', 1, 60, 12):g}")
     if kind == "resample":

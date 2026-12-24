@@ -32,6 +32,10 @@ You need Windows 10 or 11, 64-bit. An NVIDIA GPU is strongly recommended.
 
 **Full script** records a whole script line by line. It reads pasted text, Word, Excel, CSV and text files, gives each character a voice, and records only the lines that are new or changed. You can save all lines at once, named by line ID or by number and character. Lines can have a set length for dubbing, typed in or read from time columns or subtitles (SRT, VTT). The app then changes the pace within the limit you choose, keeps the pitch, and tells you which lines are still too long.
 
+**Audiobook** loads an EPUB, Word or text file, finds the chapters and records them with a narrator and, if you like, separate voices for the characters. You can stop at any time and continue another day. The result is an M4B file with chapters and a cover, or an MP3 or WAV file for each chapter. Books protected against copying (DRM) cannot be opened.
+
+**Audio editor** is a timeline with tracks: cut, move, copy and blend clips, add music and effects, and set volumes and pauses. It opens from a recording, a dialogue, a script or a book chapter. Recordings are never changed.
+
 **Subtitles** (SRT) can be saved with any recording, dialogue or script. The app knows the words already, so it needs no speech recognition: it splits the text into short subtitles and matches them to the pauses in the recording.
 
 **Fixing one word** needs no speech recognition. The same voice says the words before and after the spot, these two helpers are matched to the recording by sound, and the new word is joined where both versions sound alike. The code is in `backend/lavs/splice.py`.
@@ -72,7 +76,7 @@ uv venv backend\.venv --python 3.12
 uv pip install --python backend\.venv\Scripts\python.exe -r backend\requirements.txt pytest httpx
 cd backend; .venv\Scripts\python -m pytest; cd ..
 backend\.venv\Scripts\python scripts\dev.py      # backend and interface in a browser
-backend\.venv\Scripts\python scripts\build.py --version 1.2.0    # installer in dist\
+backend\.venv\Scripts\python scripts\build.py --version 1.5.0    # installer in dist\
 ```
 
 To start the desktop window without building it, first run `node node_modules\electron\install.js` once in `electron/`, then `npm start`.
